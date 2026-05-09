@@ -13,8 +13,10 @@
 1. 读取 `knowledge/` 下的文本文件
 2. 使用 `CharacterTextSplitter` 切分文本
 3. 用 `OllamaEmbeddings` 生成向量并写入 `FAISS`
-4. 检索相关片段
-5. 将“问题 + 上下文”发送给 `ChatOllama` 生成回答
+4. **两阶段召回：**
+   - 阶段1：文件级预筛选（按阈值选择候选文件）
+   - 阶段2：Chunk级细召回（在候选文件中精确检索）
+5. 将"问题 + 上下文"发送给 `ChatOllama` 生成回答
 
 默认模型：
 
@@ -28,15 +30,22 @@
 ```text
 基础RAG/
 ├── src/
+│   ├── __init__.py
 │   ├── app.py
 │   └── rag.py
 ├── scripts/
 │   └── start-ollama.ps1
 ├── config/
 │   └── .env.example
+├── knowledge/
+├── tests/
+├── _archive/                   # 已忽略，不提交
 ├── ollama/                    # Ollama可执行文件（需下载）
 ├── ollama-models/             # 模型文件（自动生成）
-└── knowledge/
+├── .gitignore
+├── README.md
+└── requirements.txt
+```
 
 这样可以把：
 
@@ -72,17 +81,15 @@ pip install -r requirements.txt
 
 到 GitHub 官方 Releases 下载 Windows zip 版本：
 
-- `ollama-windows-amd64.zip`
+官方地址：
+
+- GitHub Releases: `https://github.com/ollama/ollama/releases`
 
 下载后解压到项目根目录下的 `ollama/` 文件夹，确保最终路径类似：
 
 ```text
 基础RAG/ollama/ollama.exe
 ```
-
-官方地址：
-
-- GitHub Releases: `https://github.com/ollama/ollama/releases`
 
 ## 4. 启动便携式 Ollama
 
@@ -174,7 +181,8 @@ curl -X POST "http://127.0.0.1:8000/ask" \
   "sources": [
     {
       "source": "knowledge/sample.txt",
-      "content": "..."
+      "content": "...",
+      "score": 0.85
     }
   ]
 }
