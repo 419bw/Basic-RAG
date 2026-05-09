@@ -1,0 +1,485 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Local RAG</title>
+  <style>
+    :root {
+      --bg: #f7f7f8;
+      --panel: #ffffff;
+      --panel-muted: #fbfbfb;
+      --border: #e5e5e5;
+      --text: #1f1f1f;
+      --text-muted: #6b6b6b;
+      --accent: #111111;
+      --user-bg: #111111;
+      --user-text: #ffffff;
+      --assistant-bg: #ffffff;
+      --source-bg: #f4f4f4;
+      --ok: #2f7d32;
+      --warn: #a07416;
+      --error: #b23a48;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    html,
+    body {
+      margin: 0;
+      min-height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-family: "Segoe UI", "Microsoft YaHei UI", sans-serif;
+    }
+
+    body {
+      min-height: 100vh;
+    }
+
+    .app {
+      min-height: 100vh;
+      display: grid;
+      grid-template-rows: auto 1fr auto;
+    }
+
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 10;
+      background: rgba(247, 247, 248, 0.96);
+      border-bottom: 1px solid var(--border);
+      padding: 14px 20px;
+    }
+
+    .topbar-inner {
+      max-width: 880px;
+      margin: 0 auto;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+
+    .brand {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .brand-title {
+      font-size: 15px;
+      font-weight: 700;
+    }
+
+    .brand-subtitle {
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+
+    .status {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      color: var(--text-muted);
+      white-space: nowrap;
+    }
+
+    .status-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--warn);
+    }
+
+    .status.ready .status-dot {
+      background: var(--ok);
+    }
+
+    .status.error .status-dot {
+      background: var(--error);
+    }
+
+    .conversation {
+      width: 100%;
+      max-width: 880px;
+      margin: 0 auto;
+      padding: 24px 20px 32px;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+
+    .empty-state {
+      min-height: calc(100vh - 180px);
+      display: grid;
+      place-items: center;
+    }
+
+    .empty-card {
+      max-width: 560px;
+      text-align: center;
+      padding: 12px 0;
+    }
+
+    .empty-card h1 {
+      margin: 0 0 12px;
+      font-size: 32px;
+      line-height: 1.15;
+      font-weight: 700;
+      letter-spacing: -0.03em;
+    }
+
+    .empty-card p {
+      margin: 0;
+      color: var(--text-muted);
+      font-size: 14px;
+      line-height: 1.7;
+    }
+
+    .message {
+      width: 100%;
+      display: flex;
+    }
+
+    .message.user {
+      justify-content: flex-end;
+    }
+
+    .message.assistant {
+      justify-content: flex-start;
+    }
+
+    .bubble {
+      max-width: min(760px, 100%);
+      padding: 16px 18px;
+      border-radius: 18px;
+      border: 1px solid var(--border);
+      background: var(--assistant-bg);
+    }
+
+    .message.user .bubble {
+      background: var(--user-bg);
+      color: var(--user-text);
+      border-color: var(--user-bg);
+    }
+
+    .label {
+      margin-bottom: 8px;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: var(--text-muted);
+    }
+
+    .message.user .label {
+      color: rgba(255, 255, 255, 0.72);
+    }
+
+    .content {
+      font-size: 14px;
+      line-height: 1.75;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    .sources {
+      margin-top: 14px;
+      padding-top: 14px;
+      border-top: 1px solid var(--border);
+      display: grid;
+      gap: 10px;
+    }
+
+    .source-card {
+      background: var(--source-bg);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px;
+    }
+
+    .source-title {
+      margin-bottom: 6px;
+      font-size: 12px;
+      font-weight: 700;
+    }
+
+    .source-content {
+      font-size: 13px;
+      line-height: 1.6;
+      color: var(--text-muted);
+      white-space: pre-wrap;
+    }
+
+    .composer-wrap {
+      position: sticky;
+      bottom: 0;
+      background: linear-gradient(to top, rgba(247, 247, 248, 1), rgba(247, 247, 248, 0.94));
+      padding: 12px 20px 20px;
+    }
+
+    .composer {
+      max-width: 880px;
+      margin: 0 auto;
+    }
+
+    .composer-box {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      padding: 12px;
+    }
+
+    .composer-main {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      gap: 12px;
+      align-items: end;
+    }
+
+    textarea {
+      width: 100%;
+      min-height: 56px;
+      max-height: 220px;
+      resize: none;
+      border: 0;
+      background: transparent;
+      color: var(--text);
+      padding: 10px 12px;
+      font: inherit;
+      line-height: 1.6;
+    }
+
+    textarea:focus {
+      outline: none;
+    }
+
+    button {
+      min-width: 96px;
+      padding: 10px 16px;
+      border: 1px solid var(--accent);
+      border-radius: 12px;
+      background: var(--accent);
+      color: #ffffff;
+      font: inherit;
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    button:disabled {
+      opacity: 0.6;
+      cursor: wait;
+    }
+
+    .composer-note {
+      margin-top: 10px;
+      text-align: center;
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+
+    @media (max-width: 640px) {
+      .topbar,
+      .conversation,
+      .composer-wrap {
+        padding-left: 14px;
+        padding-right: 14px;
+      }
+
+      .topbar-inner {
+        align-items: flex-start;
+        flex-direction: column;
+      }
+
+      .composer-main {
+        grid-template-columns: 1fr;
+      }
+
+      button {
+        width: 100%;
+      }
+
+      .empty-card h1 {
+        font-size: 26px;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="topbar-inner">
+        <div class="brand">
+          <div class="brand-title">Local RAG</div>
+          <div class="brand-subtitle">本地知识库问答</div>
+        </div>
+        <div class="status" id="status">
+          <span class="status-dot"></span>
+          <span id="status-text">等待连接</span>
+        </div>
+      </div>
+    </header>
+
+    <main class="conversation" id="messages">
+      <section class="empty-state" id="empty-state">
+        <div class="empty-card">
+          <h1>向本地知识库提问</h1>
+          <p>先启动 Ollama 和 API 服务，然后直接输入问题。回答会附带命中的文本片段，方便你判断检索是否准确。</p>
+        </div>
+      </section>
+    </main>
+
+    <footer class="composer-wrap">
+      <div class="composer">
+        <div class="composer-box">
+          <div class="composer-main">
+            <textarea id="question" placeholder="给知识库提一个问题..." rows="1"></textarea>
+            <button id="send">发送</button>
+          </div>
+        </div>
+        <div class="composer-note">Enter 发送，Shift + Enter 换行</div>
+      </div>
+    </footer>
+  </div>
+
+  <script>
+    const messagesEl = document.getElementById("messages");
+    const emptyStateEl = document.getElementById("empty-state");
+    const statusEl = document.getElementById("status");
+    const statusTextEl = document.getElementById("status-text");
+    const questionEl = document.getElementById("question");
+    const sendEl = document.getElementById("send");
+
+    function setStatus(kind, text) {
+      statusEl.classList.remove("ready", "error");
+      if (kind) {
+        statusEl.classList.add(kind);
+      }
+      statusTextEl.textContent = text;
+    }
+
+    function hideEmptyState() {
+      if (emptyStateEl) {
+        emptyStateEl.remove();
+      }
+    }
+
+    function addMessage(role, text, sources = []) {
+      hideEmptyState();
+
+      const article = document.createElement("article");
+      article.className = `message ${role}`;
+
+      const bubble = document.createElement("div");
+      bubble.className = "bubble";
+
+      const label = document.createElement("div");
+      label.className = "label";
+      label.textContent = role;
+
+      const body = document.createElement("div");
+      body.className = "content";
+      body.textContent = text;
+
+      bubble.append(label, body);
+
+      if (role === "assistant" && sources.length > 0) {
+        const sourcesWrap = document.createElement("div");
+        sourcesWrap.className = "sources";
+
+        for (const source of sources) {
+          const card = document.createElement("div");
+          card.className = "source-card";
+
+          const title = document.createElement("div");
+          title.className = "source-title";
+          title.textContent = source.source || "unknown source";
+
+          const content = document.createElement("div");
+          content.className = "source-content";
+          content.textContent = source.content || "";
+
+          card.append(title, content);
+          sourcesWrap.appendChild(card);
+        }
+
+        bubble.appendChild(sourcesWrap);
+      }
+
+      article.appendChild(bubble);
+      messagesEl.appendChild(article);
+      messagesEl.scrollTop = messagesEl.scrollHeight;
+    }
+
+    async function checkHealth() {
+      try {
+        const response = await fetch("/health");
+        if (!response.ok) {
+          throw new Error(`HTTP ${response.status}`);
+        }
+        setStatus("ready", "服务已连接");
+      } catch (error) {
+        setStatus("error", "服务未就绪");
+      }
+    }
+
+    async function ask() {
+      const question = questionEl.value.trim();
+      if (!question) {
+        questionEl.focus();
+        return;
+      }
+
+      addMessage("user", question);
+      questionEl.value = "";
+      questionEl.style.height = "auto";
+      sendEl.disabled = true;
+      setStatus("", "正在检索并生成回答");
+
+      try {
+        const response = await fetch("/ask", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json"
+          },
+          body: JSON.stringify({ question })
+        });
+
+        const data = await response.json();
+        if (!response.ok) {
+          throw new Error(data.detail || `HTTP ${response.status}`);
+        }
+
+        addMessage("assistant", data.answer || "没有返回回答。", data.sources || []);
+        setStatus("ready", "回答完成");
+      } catch (error) {
+        addMessage("assistant", `请求失败：${error.message}`);
+        setStatus("error", "请求失败");
+      } finally {
+        sendEl.disabled = false;
+        questionEl.focus();
+      }
+    }
+
+    sendEl.addEventListener("click", ask);
+
+    questionEl.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" && !event.shiftKey) {
+        event.preventDefault();
+        ask();
+      }
+    });
+
+    questionEl.addEventListener("input", () => {
+      questionEl.style.height = "auto";
+      questionEl.style.height = `${Math.min(questionEl.scrollHeight, 220)}px`;
+    });
+
+    checkHealth();
+  </script>
+</body>
+</html>
