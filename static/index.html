@@ -6,413 +6,546 @@
   <title>Local RAG</title>
   <style>
     :root {
-      --bg: #f7f7f8;
-      --panel: #ffffff;
-      --panel-muted: #fbfbfb;
-      --border: #e5e5e5;
-      --text: #1f1f1f;
-      --text-muted: #6b6b6b;
-      --accent: #111111;
-      --user-bg: #111111;
+      --bg-primary: #ffffff;
+      --bg-secondary: #f8f9fa;
+      --bg-hover: #f1f3f4;
+      --text-primary: #1f2937;
+      --text-secondary: #6b7280;
+      --text-muted: #9ca3af;
+      --accent: #5b7fff;
+      --accent-light: #e8edff;
+      --user-bg: #1f2937;
       --user-text: #ffffff;
-      --assistant-bg: #ffffff;
-      --source-bg: #f4f4f4;
-      --ok: #2f7d32;
-      --warn: #a07416;
-      --error: #b23a48;
+      --border: #e5e7eb;
+      --border-light: #f3f4f6;
+      --success: #10b981;
+      --warning: #f59e0b;
+      --error: #ef4444;
     }
 
     * {
       box-sizing: border-box;
+      margin: 0;
+      padding: 0;
     }
 
-    html,
-    body {
-      margin: 0;
+    html, body {
       min-height: 100%;
-      background: var(--bg);
-      color: var(--text);
-      font-family: "Segoe UI", "Microsoft YaHei UI", sans-serif;
+      background: var(--bg-primary);
+      color: var(--text-primary);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      font-size: 14px;
+      line-height: 1.6;
     }
 
     body {
       min-height: 100vh;
+      display: flex;
+      flex-direction: column;
     }
 
     .app {
-      min-height: 100vh;
-      display: grid;
-      grid-template-rows: auto 1fr auto;
+      flex: 1;
+      display: flex;
+      flex-direction: column;
     }
 
-    .topbar {
+    .header {
       position: sticky;
       top: 0;
-      z-index: 10;
-      background: rgba(247, 247, 248, 0.96);
-      border-bottom: 1px solid var(--border);
-      padding: 14px 20px;
+      z-index: 100;
+      background: rgba(255, 255, 255, 0.95);
+      backdrop-filter: blur(10px);
+      border-bottom: 1px solid var(--border-light);
+      padding: 12px 20px;
     }
 
-    .topbar-inner {
-      max-width: 880px;
+    .header-inner {
+      max-width: 900px;
       margin: 0 auto;
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 16px;
     }
 
-    .brand {
+    .logo {
       display: flex;
-      flex-direction: column;
-      gap: 2px;
+      align-items: center;
+      gap: 10px;
     }
 
-    .brand-title {
+    .logo-icon {
+      width: 28px;
+      height: 28px;
+      background: linear-gradient(135deg, var(--accent), #7c9cff);
+      border-radius: 10px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: white;
+      font-weight: bold;
+      font-size: 14px;
+    }
+
+    .logo-title {
       font-size: 15px;
-      font-weight: 700;
+      font-weight: 600;
+      color: var(--text-primary);
     }
 
-    .brand-subtitle {
-      font-size: 12px;
-      color: var(--text-muted);
-    }
-
-    .status {
-      display: inline-flex;
+    .status-bar {
+      display: flex;
       align-items: center;
       gap: 8px;
       font-size: 12px;
-      color: var(--text-muted);
-      white-space: nowrap;
+      color: var(--text-secondary);
     }
 
     .status-dot {
       width: 8px;
       height: 8px;
       border-radius: 50%;
-      background: var(--warn);
+      background: var(--warning);
+      animation: pulse 2s infinite;
     }
 
-    .status.ready .status-dot {
-      background: var(--ok);
+    .status-dot.ready {
+      background: var(--success);
     }
 
-    .status.error .status-dot {
+    .status-dot.error {
       background: var(--error);
     }
 
-    .conversation {
+    .status-dot.thinking {
+      background: var(--accent);
+      animation: thinking-pulse 1s infinite;
+    }
+
+    @keyframes thinking-pulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.5; transform: scale(1.2); }
+    }
+
+    @keyframes pulse {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.5; }
+    }
+
+    .main-content {
+      flex: 1;
+      max-width: 900px;
       width: 100%;
-      max-width: 880px;
       margin: 0 auto;
-      padding: 24px 20px 32px;
-      display: flex;
-      flex-direction: column;
-      gap: 18px;
+      padding: 24px 20px;
+      overflow-y: auto;
     }
 
     .empty-state {
-      min-height: calc(100vh - 180px);
-      display: grid;
-      place-items: center;
-    }
-
-    .empty-card {
-      max-width: 560px;
+      min-height: calc(100vh - 200px);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
       text-align: center;
-      padding: 12px 0;
+      padding: 40px 20px;
     }
 
-    .empty-card h1 {
-      margin: 0 0 12px;
-      font-size: 32px;
-      line-height: 1.15;
-      font-weight: 700;
-      letter-spacing: -0.03em;
+    .empty-icon {
+      width: 64px;
+      height: 64px;
+      background: var(--accent-light);
+      border-radius: 20px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      margin-bottom: 20px;
+      font-size: 28px;
     }
 
-    .empty-card p {
-      margin: 0;
-      color: var(--text-muted);
+    .empty-title {
+      font-size: 24px;
+      font-weight: 600;
+      color: var(--text-primary);
+      margin-bottom: 8px;
+    }
+
+    .empty-desc {
       font-size: 14px;
-      line-height: 1.7;
+      color: var(--text-secondary);
+      max-width: 400px;
+    }
+
+    .conversation {
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
     }
 
     .message {
-      width: 100%;
       display: flex;
+      gap: 12px;
     }
 
     .message.user {
-      justify-content: flex-end;
+      flex-direction: row-reverse;
     }
 
-    .message.assistant {
-      justify-content: flex-start;
+    .avatar {
+      width: 36px;
+      height: 36px;
+      border-radius: 50%;
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 14px;
+      font-weight: 600;
+    }
+
+    .message.user .avatar {
+      background: var(--accent);
+      color: white;
+    }
+
+    .message.assistant .avatar {
+      background: var(--bg-secondary);
+      color: var(--text-secondary);
+    }
+
+    .bubble-wrap {
+      max-width: calc(100% - 48px);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .message.user .bubble-wrap {
+      align-items: flex-end;
+    }
+
+    .message.assistant .bubble-wrap {
+      align-items: flex-start;
+    }
+
+    .message-header {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      color: var(--text-muted);
     }
 
     .bubble {
-      max-width: min(760px, 100%);
-      padding: 16px 18px;
-      border-radius: 18px;
-      border: 1px solid var(--border);
-      background: var(--assistant-bg);
+      padding: 14px 18px;
+      border-radius: 20px;
+      line-height: 1.7;
+      word-break: break-word;
     }
 
     .message.user .bubble {
       background: var(--user-bg);
       color: var(--user-text);
-      border-color: var(--user-bg);
+      border-radius: 20px 20px 6px 20px;
     }
 
-    .label {
-      margin-bottom: 8px;
-      font-size: 11px;
-      font-weight: 700;
-      letter-spacing: 0.04em;
-      text-transform: uppercase;
-      color: var(--text-muted);
+    .message.assistant .bubble {
+      background: var(--bg-secondary);
+      color: var(--text-primary);
+      border-radius: 20px 20px 20px 6px;
     }
 
-    .message.user .label {
-      color: rgba(255, 255, 255, 0.72);
+    .thinking-indicator {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 14px 18px;
+      background: var(--bg-secondary);
+      border-radius: 20px 20px 20px 6px;
     }
 
-    .content {
-      font-size: 14px;
-      line-height: 1.75;
-      white-space: pre-wrap;
-      word-break: break-word;
+    .thinking-dots {
+      display: flex;
+      gap: 4px;
     }
 
-    /* 来源展开按钮 */
+    .thinking-dot {
+      width: 6px;
+      height: 6px;
+      background: var(--text-muted);
+      border-radius: 50%;
+      animation: bounce 1.4s infinite ease-in-out both;
+    }
+
+    .thinking-dot:nth-child(1) { animation-delay: -0.32s; }
+    .thinking-dot:nth-child(2) { animation-delay: -0.16s; }
+    .thinking-dot:nth-child(3) { animation-delay: 0s; }
+
+    @keyframes bounce {
+      0%, 80%, 100% { transform: scale(0); }
+      40% { transform: scale(1); }
+    }
+
     .sources-toggle {
-      margin-top: 12px;
-      padding: 8px 14px;
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      background: var(--panel-muted);
-      color: var(--text-muted);
-      font-size: 12px;
-      font-weight: 500;
-      cursor: pointer;
       display: flex;
       align-items: center;
       gap: 6px;
-      transition: all 0.2s;
+      padding: 8px 14px;
+      background: var(--bg-primary);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      color: var(--text-secondary);
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: all 0.2s ease;
+      margin-top: 8px;
     }
 
     .sources-toggle:hover {
-      background: var(--border);
+      background: var(--bg-hover);
+      border-color: var(--accent);
+      color: var(--accent);
     }
 
     .sources-toggle svg {
       width: 14px;
       height: 14px;
-      transition: transform 0.2s;
+      transition: transform 0.2s ease;
     }
 
     .sources-toggle.expanded svg {
       transform: rotate(180deg);
     }
 
-    /* 来源展示区域 */
-    .sources {
+    .sources-panel {
       margin-top: 10px;
       padding-top: 14px;
-      border-top: 1px solid var(--border);
-      display: grid;
+      border-top: 1px solid var(--border-light);
+      display: flex;
+      flex-direction: column;
       gap: 10px;
       max-height: 400px;
       overflow-y: auto;
     }
 
-    .sources.hidden {
+    .sources-panel.hidden {
       display: none;
     }
 
     .source-card {
-      background: var(--source-bg);
+      background: var(--bg-primary);
       border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 12px;
+      border-radius: 14px;
+      padding: 14px;
+      transition: box-shadow 0.2s ease;
+    }
+
+    .source-card:hover {
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.04);
     }
 
     .source-header {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      margin-bottom: 6px;
+      margin-bottom: 10px;
     }
 
     .source-title {
       font-size: 12px;
-      font-weight: 700;
+      font-weight: 600;
+      color: var(--text-primary);
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
+      max-width: 200px;
     }
 
     .source-score {
       font-size: 11px;
-      color: var(--text-muted);
-      background: var(--panel);
-      padding: 2px 6px;
-      border-radius: 6px;
+      padding: 2px 8px;
+      border-radius: 10px;
+      font-weight: 500;
     }
 
     .source-score.high {
-      color: var(--ok);
-      background: rgba(47, 125, 50, 0.1);
+      background: rgba(16, 185, 129, 0.1);
+      color: var(--success);
     }
 
     .source-score.medium {
-      color: var(--warn);
-      background: rgba(160, 116, 22, 0.1);
+      background: rgba(245, 158, 11, 0.1);
+      color: var(--warning);
     }
 
     .source-score.low {
+      background: rgba(156, 163, 175, 0.1);
       color: var(--text-muted);
     }
 
     .source-content {
       font-size: 13px;
       line-height: 1.6;
-      color: var(--text-muted);
+      color: var(--text-secondary);
       white-space: pre-wrap;
-      max-height: 120px;
+      max-height: 100px;
       overflow-y: auto;
     }
 
-    .composer-wrap {
-      position: sticky;
-      bottom: 0;
-      background: linear-gradient(to top, rgba(247, 247, 248, 1), rgba(247, 247, 248, 0.94));
-      padding: 12px 20px 20px;
+    .footer {
+      background: rgba(255, 255, 255, 0.95);
+      backdrop-filter: blur(10px);
+      border-top: 1px solid var(--border-light);
+      padding: 14px 20px;
+      padding-bottom: calc(14px + env(safe-area-inset-bottom));
     }
 
     .composer {
-      max-width: 880px;
+      max-width: 900px;
       margin: 0 auto;
     }
 
     .composer-box {
-      background: var(--panel);
+      background: var(--bg-primary);
       border: 1px solid var(--border);
-      border-radius: 20px;
-      padding: 12px;
+      border-radius: 24px;
+      padding: 8px;
+      display: flex;
+      align-items: flex-end;
+      gap: 8px;
+      transition: box-shadow 0.2s ease;
     }
 
-    .composer-main {
-      display: grid;
-      grid-template-columns: minmax(0, 1fr) auto;
-      gap: 12px;
-      align-items: end;
+    .composer-box:focus-within {
+      box-shadow: 0 0 0 2px var(--accent-light);
+      border-color: var(--accent);
     }
 
     textarea {
-      width: 100%;
-      min-height: 56px;
-      max-height: 220px;
+      flex: 1;
+      min-height: 44px;
+      max-height: 200px;
       resize: none;
-      border: 0;
+      border: none;
       background: transparent;
-      color: var(--text);
-      padding: 10px 12px;
-      font: inherit;
+      padding: 12px 16px;
+      font-size: 14px;
       line-height: 1.6;
+      color: var(--text-primary);
+      font-family: inherit;
     }
 
     textarea:focus {
       outline: none;
     }
 
-    button {
-      min-width: 96px;
-      padding: 10px 16px;
-      border: 1px solid var(--accent);
-      border-radius: 12px;
+    textarea::placeholder {
+      color: var(--text-muted);
+    }
+
+    .send-btn {
+      width: 44px;
+      height: 44px;
+      border-radius: 50%;
+      border: none;
       background: var(--accent);
-      color: #ffffff;
-      font: inherit;
-      font-weight: 700;
+      color: white;
       cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      transition: all 0.2s ease;
+      flex-shrink: 0;
     }
 
-    button:disabled {
-      opacity: 0.6;
-      cursor: wait;
+    .send-btn:hover:not(:disabled) {
+      background: #4a6fff;
+      transform: scale(1.05);
     }
 
-    .composer-note {
-      margin-top: 10px;
+    .send-btn:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+
+    .send-btn svg {
+      width: 18px;
+      height: 18px;
+    }
+
+    .composer-hint {
       text-align: center;
+      margin-top: 8px;
       font-size: 12px;
       color: var(--text-muted);
     }
 
     @media (max-width: 640px) {
-      .topbar,
-      .conversation,
-      .composer-wrap {
+      .header,
+      .main-content,
+      .footer {
         padding-left: 14px;
         padding-right: 14px;
       }
 
-      .topbar-inner {
-        align-items: flex-start;
-        flex-direction: column;
+      .logo-title {
+        font-size: 14px;
       }
 
-      .composer-main {
-        grid-template-columns: 1fr;
+      .status-bar {
+        display: none;
       }
 
-      button {
-        width: 100%;
+      .empty-title {
+        font-size: 20px;
       }
 
-      .empty-card h1 {
-        font-size: 26px;
+      .bubble {
+        padding: 12px 16px;
+      }
+
+      .bubble-wrap {
+        max-width: calc(100% - 40px);
       }
     }
   </style>
 </head>
 <body>
   <div class="app">
-    <header class="topbar">
-      <div class="topbar-inner">
-        <div class="brand">
-          <div class="brand-title">Local RAG</div>
-          <div class="brand-subtitle">本地知识库问答</div>
+    <header class="header">
+      <div class="header-inner">
+        <div class="logo">
+          <div class="logo-icon">R</div>
+          <span class="logo-title">Local RAG</span>
         </div>
-        <div class="status" id="status">
-          <span class="status-dot"></span>
+        <div class="status-bar">
+          <span class="status-dot" id="status-dot"></span>
           <span id="status-text">等待连接</span>
         </div>
       </div>
     </header>
 
-    <main class="conversation" id="messages">
+    <main class="main-content" id="messages">
       <section class="empty-state" id="empty-state">
-        <div class="empty-card">
-          <h1>向本地知识库提问</h1>
-          <p>先启动 Ollama 和 API 服务，然后直接输入问题。点击「查看来源」按钮可查看回答引用的知识库片段。</p>
-        </div>
+        <div class="empty-icon">📚</div>
+        <h2 class="empty-title">向本地知识库提问</h2>
+        <p class="empty-desc">先启动 Ollama 和 API 服务，然后直接输入问题。点击「查看来源」可查看回答引用的知识库片段。</p>
       </section>
     </main>
 
-    <footer class="composer-wrap">
+    <footer class="footer">
       <div class="composer">
         <div class="composer-box">
-          <div class="composer-main">
-            <textarea id="question" placeholder="给知识库提一个问题..." rows="1"></textarea>
-            <button id="send">发送</button>
-          </div>
+          <textarea id="question" placeholder="输入问题..." rows="1"></textarea>
+          <button class="send-btn" id="send" disabled>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/>
+              <polyline points="22 4 12 14.01 9 11.01"/>
+            </svg>
+          </button>
         </div>
-        <div class="composer-note">Enter 发送，Shift + Enter 换行</div>
+        <div class="composer-hint">Enter 发送，Shift + Enter 换行</div>
       </div>
     </footer>
   </div>
@@ -420,15 +553,15 @@
   <script>
     const messagesEl = document.getElementById("messages");
     const emptyStateEl = document.getElementById("empty-state");
-    const statusEl = document.getElementById("status");
+    const statusDotEl = document.getElementById("status-dot");
     const statusTextEl = document.getElementById("status-text");
     const questionEl = document.getElementById("question");
     const sendEl = document.getElementById("send");
 
     function setStatus(kind, text) {
-      statusEl.classList.remove("ready", "error");
+      statusDotEl.classList.remove("ready", "error", "thinking");
       if (kind) {
-        statusEl.classList.add(kind);
+        statusDotEl.classList.add(kind);
       }
       statusTextEl.textContent = text;
     }
@@ -447,10 +580,9 @@
       sourcesEl.classList.toggle("hidden");
       
       const count = button.dataset.count || 0;
-      const isExpanded = button.classList.contains("expanded");
-      button.textContent = isExpanded 
-        ? `收起来源 (${count})` 
-        : `查看来源 (${count})`;
+      button.innerHTML = button.classList.contains("expanded")
+        ? `收起来源 (${count}) <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 9l-7 7-7-7"/></svg>`
+        : `查看来源 (${count}) <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 9l-7 7-7-7"/></svg>`;
     }
 
     function addMessage(role, text, sources = []) {
@@ -459,50 +591,50 @@
       const article = document.createElement("article");
       article.className = `message ${role}`;
 
+      const avatar = document.createElement("div");
+      avatar.className = "avatar";
+      avatar.textContent = role === "user" ? "U" : "AI";
+
+      const bubbleWrap = document.createElement("div");
+      bubbleWrap.className = "bubble-wrap";
+
+      const header = document.createElement("div");
+      header.className = "message-header";
+      header.textContent = role === "user" ? "用户" : "Local RAG";
+
       const bubble = document.createElement("div");
       bubble.className = "bubble";
+      // 支持换行符显示，将 \n 转换为 <br>
+      const escapedText = text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      bubble.innerHTML = escapedText.replace(/\n/g, '<br>');
 
-      const label = document.createElement("div");
-      label.className = "label";
-      label.textContent = role;
-
-      const body = document.createElement("div");
-      body.className = "content";
-      body.textContent = text;
-
-      bubble.append(label, body);
+      bubbleWrap.append(header, bubble);
 
       if (role === "assistant" && sources.length > 0) {
-        // 添加展开/收起按钮
         const toggleBtn = document.createElement("button");
         toggleBtn.className = "sources-toggle";
         toggleBtn.dataset.count = sources.length;
         toggleBtn.innerHTML = `查看来源 (${sources.length}) <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 9l-7 7-7-7"/></svg>`;
         toggleBtn.addEventListener("click", toggleSources);
 
-        // 添加来源展示区域（默认隐藏）
-        const sourcesWrap = document.createElement("div");
-        sourcesWrap.className = "sources hidden";
+        const sourcesPanel = document.createElement("div");
+        sourcesPanel.className = "sources-panel hidden";
 
         for (const source of sources) {
           const card = document.createElement("div");
           card.className = "source-card";
 
-          const header = document.createElement("div");
-          header.className = "source-header";
+          const sourceHeader = document.createElement("div");
+          sourceHeader.className = "source-header";
 
           const title = document.createElement("div");
           title.className = "source-title";
-          title.textContent = source.source || "unknown source";
+          title.textContent = source.source || "未知来源";
           title.title = source.source || "";
 
           const score = document.createElement("div");
           score.className = "source-score";
           
-          // 后端返回的是余弦相似度，范围 [-1, 1]，越大越相似
-          // 相似度 >= 0.7: 高相关 (绿色)
-          // 相似度 0.5-0.7: 中等相关 (黄色)
-          // 相似度 < 0.5: 低相关 (灰色)
           const similarity = source.score;
           let relevanceClass = "low";
           let relevanceText = "低相关";
@@ -516,35 +648,43 @@
           }
           
           score.classList.add(relevanceClass);
-          score.textContent = `${relevanceText} (相似度: ${similarity.toFixed(2)})`;
+          score.textContent = `${relevanceText} (${similarity.toFixed(2)})`;
 
-          header.append(title, score);
+          sourceHeader.append(title, score);
 
           const content = document.createElement("div");
           content.className = "source-content";
           content.textContent = source.content || "";
 
-          card.append(header, content);
-          sourcesWrap.appendChild(card);
+          card.append(sourceHeader, content);
+          sourcesPanel.appendChild(card);
         }
 
-        bubble.append(toggleBtn, sourcesWrap);
+        bubbleWrap.append(toggleBtn, sourcesPanel);
       }
 
-      article.appendChild(bubble);
+      article.append(avatar, bubbleWrap);
       messagesEl.appendChild(article);
       messagesEl.scrollTop = messagesEl.scrollHeight;
     }
 
+    let isThinking = false;
+
     async function checkHealth() {
+      // 如果正在思考，跳过健康检查，避免覆盖状态
+      if (isThinking) {
+        return;
+      }
       try {
         const response = await fetch("/health");
         if (!response.ok) {
           throw new Error(`HTTP ${response.status}`);
         }
         setStatus("ready", "服务已连接");
+        sendEl.disabled = false;
       } catch (error) {
         setStatus("error", "服务未就绪");
+        sendEl.disabled = true;
       }
     }
 
@@ -559,7 +699,8 @@
       questionEl.value = "";
       questionEl.style.height = "auto";
       sendEl.disabled = true;
-      setStatus("", "正在检索并生成回答");
+      isThinking = true;
+      setStatus("thinking", "正在思考...");
 
       try {
         const response = await fetch("/ask", {
@@ -581,6 +722,7 @@
         addMessage("assistant", `请求失败：${error.message}`);
         setStatus("error", "请求失败");
       } finally {
+        isThinking = false;
         sendEl.disabled = false;
         questionEl.focus();
       }
@@ -597,10 +739,12 @@
 
     questionEl.addEventListener("input", () => {
       questionEl.style.height = "auto";
-      questionEl.style.height = `${Math.min(questionEl.scrollHeight, 220)}px`;
+      questionEl.style.height = `${Math.min(questionEl.scrollHeight, 200)}px`;
+      sendEl.disabled = !questionEl.value.trim();
     });
 
     checkHealth();
+    setInterval(checkHealth, 5000);
   </script>
 </body>
 </html>
