@@ -499,24 +499,24 @@
           const score = document.createElement("div");
           score.className = "source-score";
           
-          // FAISS返回的是L2距离，越小越相似
-          // 距离 < 0.3: 高相关 (绿色)
-          // 距离 0.3-0.5: 中等相关 (黄色)
-          // 距离 > 0.5: 低相关 (灰色)
-          const distance = source.score;
+          // 后端返回的是余弦相似度，范围 [-1, 1]，越大越相似
+          // 相似度 >= 0.7: 高相关 (绿色)
+          // 相似度 0.5-0.7: 中等相关 (黄色)
+          // 相似度 < 0.5: 低相关 (灰色)
+          const similarity = source.score;
           let relevanceClass = "low";
           let relevanceText = "低相关";
           
-          if (distance < 0.3) {
+          if (similarity >= 0.7) {
             relevanceClass = "high";
             relevanceText = "高相关";
-          } else if (distance < 0.5) {
+          } else if (similarity >= 0.5) {
             relevanceClass = "medium";
             relevanceText = "中等相关";
           }
           
           score.classList.add(relevanceClass);
-          score.textContent = `${relevanceText} (距离: ${distance.toFixed(2)})`;
+          score.textContent = `${relevanceText} (相似度: ${similarity.toFixed(2)})`;
 
           header.append(title, score);
 

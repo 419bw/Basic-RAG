@@ -86,7 +86,7 @@ class BasicRAG:
         k: int = 8,
         file_top_k: int = 5,
         file_threshold: float = 0.5,
-        chunk_threshold: float = 0.6,
+        chunk_threshold: float = 0.4,
     ) -> None:
         """
         初始化BasicRAG系统
@@ -279,14 +279,14 @@ class BasicRAG:
         """
         Chunk级检索：在筛选出的文件中搜索最相关的chunk
         
-        使用FAISS向量数据库进行相似度检索，过滤低于阈值的结果。
+        使用余弦相似度进行检索，过滤低于阈值的结果。
         
         参数:
             file_scores: 文件级检索结果，包含文件路径和相似度
             question: 用户问题
             
         返回:
-            (Document对象, 距离分数) 元组列表，按距离升序排列（距离越小越相似）
+            (Document对象, 余弦相似度) 元组列表，按相似度降序排列（相似度越大越相似）
         """
         # 计算问题的嵌入向量
         question_embedding = self.embeddings.embed_query(question)
@@ -300,15 +300,17 @@ class BasicRAG:
         if not all_chunks:
             return []
 
-        # 使用FAISS构建临时向量数据库并检索
-        temp_vectorstore = FAISS.from_documents(all_chunks, self.embeddings)
-        # 检索所有chunk，按相似度排序
-        docs_and_scores = temp_vectorstore.similarity_search_with_score(question, k=len(all_chunks))
+        # 计算每个chunk与问题的余弦相似度
+        docs_and_scores = []
+        for chunk in all_chunks:
+            chunk_embedding = self.embeddings.embed_query(chunk.page_content)
+            similarity = cosine_similarity(question_embedding, chunk_embedding)
+            docs_and_scores.append((chunk, similarity))
 
-        # 过滤低于阈值的结果，注意FAISS返回的是距离（越小越相似），
-        # 需要转换为相似度阈值判断：score >= (1 - chunk_threshold)
-        results = [(doc, score) for doc, score in docs_and_scores if score >= (1 - self.chunk_threshold)]
-        results.sort(key=lambda x: x[1])
+        # 过滤低于阈值的结果（余弦相似度 >= chunk_threshold）
+        results = [(doc, score) for doc, score in docs_and_scores if score >= self.chunk_threshold]
+        # 按相似度降序排序（相似度越大越相似）
+        results.sort(key=lambda x: x[1], reverse=True)
         return results
 
     def ask(self, question: str) -> dict:
