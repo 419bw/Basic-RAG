@@ -96,13 +96,18 @@ class SemanticSplitter:
     
     def split(self, text: str) -> List[str]:
         """
-        对文本进行语义切分（使用聚类算法）
+        对文本进行语义切分（使用聚类算法 - 方法2优化版）
         
         算法原理：
-        1. 计算每个句子的嵌入向量
-        2. 维护当前chunk的向量（所有句子向量的平均值）
-        3. 比较新句子向量与当前chunk向量的相似度
-        4. 如果相似度高于阈值，加入当前chunk；否则开新chunk
+        1. 按句子分割文本
+        2. 维护当前chunk的文本内容
+        3. 每次考虑加入新句子时，重新调用模型计算加入前后的chunk向量
+        4. 比较两个向量的相似度（语义变化程度）
+        5. 如果相似度高于阈值（语义变化小），则加入；否则开新chunk
+        
+        关键改进：
+        - 不使用向量平均，每次都重新调用模型计算整个chunk的向量
+        - 避免"稀释效应"：chunk越长，单个句子的影响不会变小
         
         参数:
             text: 待切分的文本
@@ -143,14 +148,7 @@ class SemanticSplitter:
                 ]
             return [sentences[0]]
         
-        # 第二步：批量计算句子嵌入向量
-        try:
-            sentence_embeddings = self.embeddings.embed_documents(sentences)
-        except Exception as e:
-            # 如果嵌入模型调用失败，回退到规则切分
-            return self._fallback_split(text)
-        
-        # 第三步：基于聚类算法进行切分
+        # 第三步：基于聚类算法进行切分（方法2优化版：每次重新计算chunk向量）
         chunks = []
         # 当前chunk的句子列表
         current_chunk_sentences = [sentences[0]]
@@ -158,50 +156,36 @@ class SemanticSplitter:
         current_length = len(sentences[0])
         # 当前chunk的句子索引
         current_sentence_indices = [0]
-        # 当前chunk的向量（初始为第一个句子的向量）
-        current_chunk_embedding = np.array(sentence_embeddings[0])
+        
+        # 计算当前chunk的向量（重新调用模型）
+        try:
+            current_chunk_text = "".join(current_chunk_sentences)
+            current_chunk_embedding = np.array(self.embeddings.embed_documents([current_chunk_text])[0])
+        except Exception as e:
+            # 如果嵌入模型调用失败，回退到规则切分
+            return self._fallback_split(text)
+        
         # 相似度记录
         similarities = []
         
         for i in range(1, len(sentences)):
-            # 获取当前句子的向量
-            sentence_emb = np.array(sentence_embeddings[i])
             sentence_length = len(sentences[i])
             
-            # 计算新句子与当前chunk整体的语义相似度
-            # 当前chunk的向量是已有句子向量的平均值
-            sim = cosine_similarity(current_chunk_embedding, sentence_emb)
-            similarities.append({
-                "sentence_index": i,
-                "chunk_index": len(chunks),
-                "similarity": sim,
-                "threshold": self.threshold,
-                "below_threshold": sim < self.threshold
-            })
+            # 构建加入新句子后的chunk文本
+            new_chunk_sentences = current_chunk_sentences + [sentences[i]]
+            new_chunk_text = "".join(new_chunk_sentences)
+            new_length = current_length + sentence_length
             
-            # 判断是否需要切分
-            needs_split = False
-            split_reason = ""
-            
-            # 条件1：语义相似度低于阈值（新句子与当前chunk主题不相关）
-            if sim < self.threshold:
-                needs_split = True
-                split_reason = f"新句子与当前chunk相似度 {sim:.4f} < 阈值 {self.threshold}"
-            # 条件2：加上当前句子会超过最大长度
-            elif current_length + sentence_length > self.max_chunk_size:
-                needs_split = True
-                split_reason = f"当前chunk长度 {current_length} + 新句子长度 {sentence_length} > 最大长度 {self.max_chunk_size}"
-            
-            if needs_split:
-                # 进行切分：保存当前chunk
+            # 判断是否超过最大长度
+            if new_length > self.max_chunk_size:
+                # 超过长度限制，必须切分
                 chunk_text = "".join(current_chunk_sentences)
                 
-                # 缓存切分点信息
                 if self.debug:
                     self.debug_info["split_points"].append({
                         "position": i-1,
-                        "reason": split_reason,
-                        "similarity": sim,
+                        "reason": f"当前chunk长度 {current_length} + 新句子长度 {sentence_length} > 最大长度 {self.max_chunk_size}",
+                        "semantic_change": None,
                         "chunk_before_split_length": current_length
                     })
                     self.debug_info["chunks_info"].append({
@@ -217,16 +201,86 @@ class SemanticSplitter:
                 current_chunk_sentences = [sentences[i]]
                 current_length = sentence_length
                 current_sentence_indices = [i]
-                current_chunk_embedding = sentence_emb  # 新chunk的向量初始化为当前句子
+                
+                # 计算新chunk的向量
+                try:
+                    current_chunk_text = "".join(current_chunk_sentences)
+                    current_chunk_embedding = np.array(self.embeddings.embed_documents([current_chunk_text])[0])
+                except Exception as e:
+                    return self._fallback_split(text)
+                
+                continue
+            
+            # 方法2优化版：重新调用模型计算加入后的chunk向量
+            try:
+                # 加入前的chunk向量（已缓存）
+                embedding_before = current_chunk_embedding
+                # 加入后的chunk向量（重新计算）
+                embedding_after = np.array(self.embeddings.embed_documents([new_chunk_text])[0])
+                # 计算语义变化：加入前后的向量相似度
+                sim = cosine_similarity(embedding_before, embedding_after)
+            except Exception as e:
+                # 如果嵌入模型调用失败，回退到规则切分
+                return self._fallback_split(text)
+            
+            similarities.append({
+                "sentence_index": i,
+                "chunk_index": len(chunks),
+                "similarity": sim,
+                "threshold": self.threshold,
+                "below_threshold": sim < self.threshold,
+                "description": "加入新句子后的语义变化（重新计算）"
+            })
+            
+            # 判断是否需要切分
+            needs_split = False
+            split_reason = ""
+            
+            # 条件：语义变化太大（相似度低于阈值）
+            if sim < self.threshold:
+                needs_split = True
+                split_reason = f"加入新句子后语义变化较大，相似度 {sim:.4f} < 阈值 {self.threshold}"
+            
+            if needs_split:
+                # 进行切分：保存当前chunk
+                chunk_text = "".join(current_chunk_sentences)
+                
+                # 缓存切分点信息
+                if self.debug:
+                    self.debug_info["split_points"].append({
+                        "position": i-1,
+                        "reason": split_reason,
+                        "semantic_change": sim,
+                        "chunk_before_split_length": current_length
+                    })
+                    self.debug_info["chunks_info"].append({
+                        "index": len(chunks),
+                        "sentence_indices": current_sentence_indices.copy(),
+                        "length": len(chunk_text),
+                        "text": chunk_text[:100] + "..." if len(chunk_text) > 100 else chunk_text
+                    })
+                
+                chunks.append(chunk_text)
+                
+                # 开始新的chunk
+                current_chunk_sentences = [sentences[i]]
+                current_length = sentence_length
+                current_sentence_indices = [i]
+                
+                # 计算新chunk的向量
+                try:
+                    current_chunk_text = "".join(current_chunk_sentences)
+                    current_chunk_embedding = np.array(self.embeddings.embed_documents([current_chunk_text])[0])
+                except Exception as e:
+                    return self._fallback_split(text)
             else:
                 # 合并到当前chunk
                 current_chunk_sentences.append(sentences[i])
                 current_length += sentence_length
                 current_sentence_indices.append(i)
                 
-                # 更新当前chunk的向量（所有句子向量的平均值）
-                num_sentences = len(current_chunk_sentences)
-                current_chunk_embedding = (current_chunk_embedding * (num_sentences - 1) + sentence_emb) / num_sentences
+                # 更新当前chunk的向量（使用重新计算的向量）
+                current_chunk_embedding = embedding_after
         
         # 添加最后一个chunk
         if current_chunk_sentences:
@@ -258,7 +312,7 @@ class SemanticSplitter:
     
     def print_debug_info(self) -> None:
         """
-        打印调试信息，展示切分过程和结果
+        打印调试信息，展示切分过程和结果（方法2）
         """
         if not self.debug:
             print("未启用调试模式，请在初始化时设置 debug=True")
@@ -266,7 +320,7 @@ class SemanticSplitter:
         
         info = self.debug_info
         print("=" * 80)
-        print("语义切分调试信息（聚类算法）")
+        print("语义切分调试信息（聚类算法 - 方法2）")
         print("=" * 80)
         
         # 打印句子列表
@@ -275,12 +329,12 @@ class SemanticSplitter:
         for s in info["sentences"]:
             print(f"  句子{s['index']}: {s['text'][:60]}{'...' if len(s['text']) > 60 else ''} (长度: {s['length']})")
         
-        # 打印相似度信息（新句子与当前chunk的相似度）
-        print("\n[2] 句子与当前chunk的语义相似度:")
+        # 打印语义变化信息（加入新句子前后的相似度变化）
+        print("\n[2] 加入新句子后的语义变化:")
         print("-" * 60)
         for sim in info["similarities"]:
             status = "✗ 切分" if sim["below_threshold"] else "✓ 加入"
-            print(f"  句子{sim['sentence_index']} → Chunk{sim['chunk_index']}: {sim['similarity']:.4f} (阈值: {sim['threshold']}) [{status}]")
+            print(f"  句子{sim['sentence_index']} → Chunk{sim['chunk_index']}: 语义变化相似度 {sim['similarity']:.4f} (阈值: {sim['threshold']}) [{status}]")
         
         # 打印切分点
         print("\n[3] 切分点:")
@@ -289,7 +343,11 @@ class SemanticSplitter:
             for i, split in enumerate(info["split_points"]):
                 print(f"  切分点{i+1}: 在句子{split['position']}之后切分")
                 print(f"      原因: {split['reason']}")
-                print(f"      相似度: {split['similarity']:.4f}")
+                semantic_change = split.get('semantic_change', split.get('similarity', None))
+                if semantic_change is not None:
+                    print(f"      语义变化: {semantic_change:.4f}")
+                else:
+                    print(f"      语义变化: 未计算（长度限制切分）")
         else:
             print("  无切分点（所有句子合并为一个chunk）")
         
