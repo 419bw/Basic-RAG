@@ -300,15 +300,25 @@ class BasicRAG:
         if not all_chunks:
             return []
 
-        # 计算每个chunk与问题的余弦相似度
-        docs_and_scores = []
-        for chunk in all_chunks:
-            chunk_embedding = self.embeddings.embed_query(chunk.page_content)
-            similarity = cosine_similarity(question_embedding, chunk_embedding)
-            docs_and_scores.append((chunk, similarity))
+        # 批量计算所有chunk的嵌入向量（方案1：批量计算）
+        chunk_contents = [chunk.page_content for chunk in all_chunks]
+        chunk_embeddings = self.embeddings.embed_documents(chunk_contents)
+        
+        # 使用NumPy向量化计算余弦相似度（方案2：向量化操作）
+        question_embedding_np = np.array(question_embedding)
+        chunk_embeddings_np = np.array(chunk_embeddings)
+        
+        # 向量化计算所有相似度：cos_sim = (A·B) / (||A|| * ||B||)
+        dot_products = np.dot(chunk_embeddings_np, question_embedding_np)
+        chunk_norms = np.linalg.norm(chunk_embeddings_np, axis=1)
+        question_norm = np.linalg.norm(question_embedding_np)
+        similarities = dot_products / (chunk_norms * question_norm)
+        
+        # 组合结果
+        docs_and_scores = list(zip(all_chunks, similarities))
 
         # 过滤低于阈值的结果（余弦相似度 >= chunk_threshold）
-        results = [(doc, score) for doc, score in docs_and_scores if score >= self.chunk_threshold]
+        results = [(doc, float(score)) for doc, score in docs_and_scores if score >= self.chunk_threshold]
         # 按相似度降序排序（相似度越大越相似）
         results.sort(key=lambda x: x[1], reverse=True)
         return results
