@@ -189,7 +189,7 @@ class BasicRAG:
             {
                 "source": doc.metadata.get("source", ""),
                 "content": doc.page_content,
-                "score": score,
+                "score": float(score),
             }
             for doc, score in top_chunks
         ]
