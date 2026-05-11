@@ -187,12 +187,50 @@
       word-break: break-word;
     }
 
+    /* 来源展开按钮 */
+    .sources-toggle {
+      margin-top: 12px;
+      padding: 8px 14px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: var(--panel-muted);
+      color: var(--text-muted);
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      transition: all 0.2s;
+    }
+
+    .sources-toggle:hover {
+      background: var(--border);
+    }
+
+    .sources-toggle svg {
+      width: 14px;
+      height: 14px;
+      transition: transform 0.2s;
+    }
+
+    .sources-toggle.expanded svg {
+      transform: rotate(180deg);
+    }
+
+    /* 来源展示区域 */
     .sources {
-      margin-top: 14px;
+      margin-top: 10px;
       padding-top: 14px;
       border-top: 1px solid var(--border);
       display: grid;
       gap: 10px;
+      max-height: 400px;
+      overflow-y: auto;
+    }
+
+    .sources.hidden {
+      display: none;
     }
 
     .source-card {
@@ -202,10 +240,41 @@
       padding: 12px;
     }
 
-    .source-title {
+    .source-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
       margin-bottom: 6px;
+    }
+
+    .source-title {
       font-size: 12px;
       font-weight: 700;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .source-score {
+      font-size: 11px;
+      color: var(--text-muted);
+      background: var(--panel);
+      padding: 2px 6px;
+      border-radius: 6px;
+    }
+
+    .source-score.high {
+      color: var(--ok);
+      background: rgba(47, 125, 50, 0.1);
+    }
+
+    .source-score.medium {
+      color: var(--warn);
+      background: rgba(160, 116, 22, 0.1);
+    }
+
+    .source-score.low {
+      color: var(--text-muted);
     }
 
     .source-content {
@@ -213,6 +282,8 @@
       line-height: 1.6;
       color: var(--text-muted);
       white-space: pre-wrap;
+      max-height: 120px;
+      overflow-y: auto;
     }
 
     .composer-wrap {
@@ -328,7 +399,7 @@
       <section class="empty-state" id="empty-state">
         <div class="empty-card">
           <h1>向本地知识库提问</h1>
-          <p>先启动 Ollama 和 API 服务，然后直接输入问题。回答会附带命中的文本片段，方便你判断检索是否准确。</p>
+          <p>先启动 Ollama 和 API 服务，然后直接输入问题。点击「查看来源」按钮可查看回答引用的知识库片段。</p>
         </div>
       </section>
     </main>
@@ -368,6 +439,20 @@
       }
     }
 
+    function toggleSources(event) {
+      const button = event.currentTarget;
+      const sourcesEl = button.nextElementSibling;
+      
+      button.classList.toggle("expanded");
+      sourcesEl.classList.toggle("hidden");
+      
+      const count = button.dataset.count || 0;
+      const isExpanded = button.classList.contains("expanded");
+      button.textContent = isExpanded 
+        ? `收起来源 (${count})` 
+        : `查看来源 (${count})`;
+    }
+
     function addMessage(role, text, sources = []) {
       hideEmptyState();
 
@@ -388,26 +473,62 @@
       bubble.append(label, body);
 
       if (role === "assistant" && sources.length > 0) {
+        // 添加展开/收起按钮
+        const toggleBtn = document.createElement("button");
+        toggleBtn.className = "sources-toggle";
+        toggleBtn.dataset.count = sources.length;
+        toggleBtn.innerHTML = `查看来源 (${sources.length}) <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 9l-7 7-7-7"/></svg>`;
+        toggleBtn.addEventListener("click", toggleSources);
+
+        // 添加来源展示区域（默认隐藏）
         const sourcesWrap = document.createElement("div");
-        sourcesWrap.className = "sources";
+        sourcesWrap.className = "sources hidden";
 
         for (const source of sources) {
           const card = document.createElement("div");
           card.className = "source-card";
 
+          const header = document.createElement("div");
+          header.className = "source-header";
+
           const title = document.createElement("div");
           title.className = "source-title";
           title.textContent = source.source || "unknown source";
+          title.title = source.source || "";
+
+          const score = document.createElement("div");
+          score.className = "source-score";
+          
+          // FAISS返回的是L2距离，越小越相似
+          // 距离 < 0.3: 高相关 (绿色)
+          // 距离 0.3-0.5: 中等相关 (黄色)
+          // 距离 > 0.5: 低相关 (灰色)
+          const distance = source.score;
+          let relevanceClass = "low";
+          let relevanceText = "低相关";
+          
+          if (distance < 0.3) {
+            relevanceClass = "high";
+            relevanceText = "高相关";
+          } else if (distance < 0.5) {
+            relevanceClass = "medium";
+            relevanceText = "中等相关";
+          }
+          
+          score.classList.add(relevanceClass);
+          score.textContent = `${relevanceText} (距离: ${distance.toFixed(2)})`;
+
+          header.append(title, score);
 
           const content = document.createElement("div");
           content.className = "source-content";
           content.textContent = source.content || "";
 
-          card.append(title, content);
+          card.append(header, content);
           sourcesWrap.appendChild(card);
         }
 
-        bubble.appendChild(sourcesWrap);
+        bubble.append(toggleBtn, sourcesWrap);
       }
 
       article.appendChild(bubble);
