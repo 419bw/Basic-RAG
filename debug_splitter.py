@@ -1,19 +1,13 @@
 #!/usr/bin/env python3
 """
-语义切分调试脚本
+结构切分调试脚本
 
-用于测试和调试语义切分效果，使用实际知识库文件进行测试。
+用于测试和调试 Markdown 结构切分效果，使用实际知识库文件进行测试。
 切分结果会保存到 debug_output/ 目录中。
 """
 
-import os
 from pathlib import Path
-from dotenv import load_dotenv
-from langchain_ollama import OllamaEmbeddings
 from src.semantic_splitter import SemanticSplitter
-
-# 加载环境变量
-load_dotenv()
 
 def load_knowledge_files(knowledge_dir: str = "knowledge") -> list:
     """
@@ -72,37 +66,8 @@ def select_file(files: list) -> tuple:
         except ValueError:
             print("请输入数字")
 
-def select_threshold() -> float:
-    """
-    让用户选择阈值进行测试（方法2专用：语义变化相似度阈值）
-    
-    返回:
-        选中的阈值
-    """
-    # 方法2的阈值范围：0.80-0.97（语义变化相似度，越高要求越严格）
-    thresholds = [0.80, 0.82, 0.84, 0.86, 0.88, 0.90, 0.92, 0.94, 0.97]
-    
-    print("\n可选阈值列表（方法2：语义变化相似度）:")
-    print("-" * 60)
-    for i, threshold in enumerate(thresholds, 1):
-        print(f"{i}. {threshold}")
-    print("-" * 60)
-    print("提示：阈值越高，切分越频繁，chunk越细")
-    print("      推荐从 0.86 或 0.88 开始测试")
-    
-    while True:
-        try:
-            choice = int(input("\n请选择阈值序号 (1-{}): ".format(len(thresholds))))
-            if 1 <= choice <= len(thresholds):
-                return thresholds[choice - 1]
-            else:
-                print(f"请输入有效的序号 (1-{len(thresholds)})")
-        except ValueError:
-            print("请输入数字")
-
 def save_split_result(
     file_name: str,
-    threshold: float,
     chunks: list,
     output_dir: str = "debug_output"
 ) -> str:
@@ -111,7 +76,6 @@ def save_split_result(
     
     参数:
         file_name: 源文件名
-        threshold: 使用的阈值
         chunks: 切分后的chunk列表
         output_dir: 输出目录
         
@@ -124,7 +88,7 @@ def save_split_result(
     
     # 生成文件名
     base_name = Path(file_name).stem
-    output_file = output_path / f"{base_name}_threshold_{threshold}_chunks.txt"
+    output_file = output_path / f"{base_name}_structure_chunks.txt"
     
     # 计算统计信息
     total_length = sum(len(c) for c in chunks)
@@ -135,9 +99,8 @@ def save_split_result(
     # 构建输出内容
     content = []
     content.append("=" * 80)
-    content.append(f"语义切分结果")
+    content.append(f"结构切分结果")
     content.append(f"源文件: {file_name}")
-    content.append(f"阈值: {threshold}")
     content.append(f"切分后chunk数: {len(chunks)}")
     content.append(f"平均chunk长度: {avg_length} 字符")
     content.append(f"最长chunk: {max_length} 字符")
@@ -160,10 +123,6 @@ def save_split_result(
     return str(output_file)
 
 def main():
-    # 配置
-    base_url = os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434").rstrip("/")
-    embedding_model = os.getenv("OLLAMA_EMBEDDING_MODEL", "qwen3-embedding:0.6b")
-    
     # 加载知识库文件
     files = load_knowledge_files()
     if not files:
@@ -172,41 +131,27 @@ def main():
     
     # 选择测试文件
     test_text, file_name = select_file(files)
-    
-    # 创建嵌入模型
-    print(f"\n正在连接嵌入模型: {embedding_model}")
-    embeddings = OllamaEmbeddings(model=embedding_model, base_url=base_url)
-    
-    while True:
-        # 选择阈值
-        threshold = select_threshold()
-        
-        print(f"\n{'='*80}")
-        print(f"测试阈值: {threshold}")
-        print(f"{'='*80}")
-        
-        # 创建语义切分器（启用调试模式）
-        splitter = SemanticSplitter(
-            embeddings=embeddings,
-            threshold=threshold,
-            max_chunk_size=800,
-            debug=True
-        )
-        
-        # 执行切分
-        print("正在进行语义切分...")
-        chunks = splitter.split(test_text)
-        
-        # 打印调试信息
-        splitter.print_debug_info()
-        
-        # 保存切分结果到文件（每个chunk单独一个文件）
-        save_split_result(file_name, threshold, chunks)
-        
-        # 询问是否继续测试
-        choice = input("\n继续测试其他阈值? (y/n): ").lower()
-        if choice != 'y':
-            break
+
+    print(f"\n{'='*80}")
+    print("测试结构切分: max_chunk_size=800, chunk_overlap=0")
+    print(f"{'='*80}")
+
+    # 创建结构切分器（启用调试模式）
+    splitter = SemanticSplitter(
+        max_chunk_size=800,
+        chunk_overlap=0,
+        debug=True
+    )
+
+    # 执行切分
+    print("正在进行结构切分...")
+    chunks = splitter.split(test_text)
+
+    # 打印调试信息
+    splitter.print_debug_info()
+
+    # 保存切分结果
+    save_split_result(file_name, chunks)
 
 if __name__ == "__main__":
     main()

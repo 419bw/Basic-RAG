@@ -4,7 +4,7 @@ BasicRAG - 基础检索增强生成系统
 本模块实现了一个基于本地大模型的RAG（Retrieval-Augmented Generation）系统，
 主要功能包括：
 1. 加载知识库文档（支持 .txt 和 .md 文件）
-2. 文档分块与向量化（使用语义切分）
+2. 文档分块与向量化（使用 Markdown 结构切分）
 3. 文件级和chunk级的双层检索
 4. 基于检索结果生成回答
 
@@ -13,7 +13,7 @@ BasicRAG - 基础检索增强生成系统
 - langchain_ollama: Ollama模型接口
 - numpy: 向量运算
 - python-dotenv: 环境变量管理
-- semantic_splitter: 语义切分模块
+- semantic_splitter: Markdown 结构切分模块
 """
 
 import os
@@ -68,12 +68,12 @@ class BasicRAG:
         self,
         knowledge_dir: str = "knowledge",
         chunk_size: int = 800,
-        chunk_overlap: int = 100,
+        chunk_overlap: int = 0,
         k: int = 8,
         file_top_k: int = 5,
         file_threshold: float = 0.5,
         chunk_threshold: float = 0.4,
-        semantic_split_threshold: float = 0.7,
+        semantic_split_threshold: float = 0.45,
     ) -> None:
         """
         初始化BasicRAG系统
@@ -81,12 +81,12 @@ class BasicRAG:
         参数:
             knowledge_dir: 知识库目录名，默认"knowledge"
             chunk_size: 每个chunk的最大字符数，默认800
-            chunk_overlap: 相邻chunk之间的重叠字符数，默认100
+            chunk_overlap: 相邻chunk之间的重叠字符数，默认0
             k: 最终返回的chunk数量，默认8
             file_top_k: 文件级检索返回的文件数，默认5
             file_threshold: 文件级相似度阈值，低于此值的文件被过滤，默认0.5
             chunk_threshold: chunk级相似度阈值，低于此值的chunk被过滤，默认0.4
-            semantic_split_threshold: 语义切分相似度阈值，低于此值则切分，默认0.7
+            semantic_split_threshold: 保留兼容旧配置，当前结构切分模式不使用
         """
         # 加载环境变量
         load_dotenv()
@@ -196,27 +196,28 @@ class BasicRAG:
         
         流程:
         1. 加载文档
-        2. 使用语义切分进行文档分块
+        2. 使用 Markdown 结构切分进行文档分块
         3. 建立文件到chunk的映射
         4. 计算每个文件的平均嵌入向量（用于文件级检索）
         """
         # 加载文档
         documents = self._load_documents()
         
-        # 使用语义切分器进行文档分块
+        # 使用结构切分器进行文档分块
         semantic_splitter = SemanticSplitter(
             embeddings=self.embeddings,
             threshold=self.semantic_split_threshold,
             max_chunk_size=self.chunk_size,
+            chunk_overlap=self.chunk_overlap,
         )
         
-        # 对每个文档进行语义切分
+        # 对每个文档进行结构切分
         chunks = []
         for doc in documents:
             text = doc.page_content
             source = doc.metadata.get("source", "")
             
-            # 使用语义切分
+            # 使用结构切分
             text_chunks = semantic_splitter.split(text)
             
             # 转换为Document对象

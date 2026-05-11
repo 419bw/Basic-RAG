@@ -1,13 +1,23 @@
 """
-Semantic Splitter - 语义切分模块
+Semantic Splitter - Markdown结构切分模块
 
-本模块提供基于嵌入模型的智能文本切分功能，
-能够根据文本的语义相似度自动确定切分点，
-保持上下文的完整性。
+本模块提供 Markdown 结构感知的文本切分功能，
+按标题、段落、代码块等结构顺序打包，并控制最大 chunk 长度。
 """
 
+import re
+from dataclasses import dataclass
+from typing import List
+
 import numpy as np
-from typing import List, Optional
+
+
+@dataclass
+class TextBlock:
+    """A structural unit used before semantic merging."""
+
+    text: str
+    kind: str
 
 
 def cosine_similarity(a: np.ndarray, b: np.ndarray) -> float:
@@ -21,7 +31,10 @@ def cosine_similarity(a: np.ndarray, b: np.ndarray) -> float:
     返回:
         余弦相似度值，范围 [-1, 1]，值越大表示越相似
     """
-    return float(np.dot(a, b) / (np.linalg.norm(a) * np.linalg.norm(b)))
+    denominator = np.linalg.norm(a) * np.linalg.norm(b)
+    if denominator == 0:
+        return 0.0
+    return float(np.dot(a, b) / denominator)
 
 
 def split_by_sentences(text: str) -> List[str]:
@@ -55,36 +68,72 @@ def split_by_sentences(text: str) -> List[str]:
     return sentences
 
 
+def split_long_text(text: str, max_size: int) -> List[str]:
+    """
+    Split text by natural separators while preserving as much structure as possible.
+    """
+    if len(text) <= max_size:
+        return [text]
+
+    separators = ["\n\n", "\n", "。", "！", "？", ". ", "! ", "? ", "；", ";", "，", ",", "、"]
+    chunks = []
+    remaining = text.strip()
+
+    while len(remaining) > max_size:
+        split_pos = -1
+        for sep in separators:
+            pos = remaining.rfind(sep, 0, max_size)
+            if pos >= max_size * 0.35:
+                split_pos = pos + len(sep)
+                break
+
+        if split_pos == -1:
+            split_pos = max_size
+
+        chunk = remaining[:split_pos].strip()
+        if chunk:
+            chunks.append(chunk)
+        remaining = remaining[split_pos:].strip()
+
+    if remaining:
+        chunks.append(remaining)
+
+    return chunks
+
+
 class SemanticSplitter:
     """
-    基于语义相似度的文本切分器
+    Markdown 结构感知文本切分器
     
-    使用嵌入模型计算句子间的语义相似度，
-    在语义边界处进行智能切分，保持上下文完整性。
+    优先按 Markdown 结构组织内容，并在最大长度内顺序打包，
+    保持标题、段落、代码块的可读性。
     """
     
     def __init__(
         self,
-        embeddings,
+        embeddings=None,
         threshold: float = 0.4,
         max_chunk_size: int = 800,
         min_chunk_size: int = 50,
+        chunk_overlap: int = 0,
         debug: bool = False
     ):
         """
-        初始化语义切分器
+        初始化结构切分器
         
         参数:
-            embeddings: 嵌入模型实例（需支持 embed_documents 方法）
-            threshold: 语义相似度阈值，低于此值则切分，范围 [0, 1]，默认0.55
+            embeddings: 保留给旧调用兼容，结构切分模式不会使用
+            threshold: 保留给旧调用兼容，结构切分模式不会使用
             max_chunk_size: 最大chunk字符数，默认800
             min_chunk_size: 最小chunk字符数，默认50
+            chunk_overlap: 相邻chunk之间保留的上下文重叠字符数，默认0
             debug: 是否启用调试模式，启用后会缓存切分过程信息
         """
         self.embeddings = embeddings
         self.threshold = threshold
         self.max_chunk_size = max_chunk_size
         self.min_chunk_size = min_chunk_size
+        self.chunk_overlap = max(0, chunk_overlap)
         self.debug = debug
         # 调试缓存
         self.debug_info = {
@@ -96,18 +145,13 @@ class SemanticSplitter:
     
     def split(self, text: str) -> List[str]:
         """
-        对文本进行语义切分（使用聚类算法 - 方法2优化版）
+        对文本进行结构感知切分
         
         算法原理：
-        1. 按句子分割文本
-        2. 维护当前chunk的文本内容
-        3. 每次考虑加入新句子时，重新调用模型计算加入前后的chunk向量
-        4. 比较两个向量的相似度（语义变化程度）
-        5. 如果相似度高于阈值（语义变化小），则加入；否则开新chunk
-        
-        关键改进：
-        - 不使用向量平均，每次都重新调用模型计算整个chunk的向量
-        - 避免"稀释效应"：chunk越长，单个句子的影响不会变小
+        1. 先按 Markdown 结构、段落、代码块切成结构块
+        2. 顺序聚合结构块，尽量打包到 max_chunk_size 以内
+        3. 对没有明显结构或超长块，退化为自然分隔符切分
+        4. 后处理短块、长块和可选 overlap
         
         参数:
             text: 待切分的文本
@@ -127,192 +171,216 @@ class SemanticSplitter:
         if not text or not text.strip():
             return []
         
-        # 第一步：按句子分割
-        sentences = split_by_sentences(text)
-        
-        # 缓存句子信息
+        blocks = self._split_structural_blocks(text)
+
         if self.debug:
             self.debug_info["sentences"] = [
-                {"index": i, "text": s, "length": len(s)}
-                for i, s in enumerate(sentences)
+                {"index": i, "text": b.text, "length": len(b.text), "kind": b.kind}
+                for i, b in enumerate(blocks)
             ]
-        
-        if not sentences:
-            return [text[:self.max_chunk_size]]
-        
-        # 如果只有一个句子，直接返回
-        if len(sentences) == 1:
-            if self.debug:
-                self.debug_info["chunks_info"] = [
-                    {"index": 0, "sentence_indices": [0], "length": len(sentences[0]), "text": sentences[0]}
-                ]
-            return [sentences[0]]
-        
-        # 第三步：基于聚类算法进行切分（方法2优化版：每次重新计算chunk向量）
-        chunks = []
-        # 当前chunk的句子列表
-        current_chunk_sentences = [sentences[0]]
-        # 当前chunk的字符长度
-        current_length = len(sentences[0])
-        # 当前chunk的句子索引
-        current_sentence_indices = [0]
-        
-        # 计算当前chunk的向量（重新调用模型）
-        try:
-            current_chunk_text = "".join(current_chunk_sentences)
-            current_chunk_embedding = np.array(self.embeddings.embed_documents([current_chunk_text])[0])
-        except Exception as e:
-            # 如果嵌入模型调用失败，回退到规则切分
-            return self._fallback_split(text)
-        
-        # 相似度记录
-        similarities = []
-        
-        for i in range(1, len(sentences)):
-            sentence_length = len(sentences[i])
-            
-            # 构建加入新句子后的chunk文本
-            new_chunk_sentences = current_chunk_sentences + [sentences[i]]
-            new_chunk_text = "".join(new_chunk_sentences)
-            new_length = current_length + sentence_length
-            
-            # 判断是否超过最大长度
-            if new_length > self.max_chunk_size:
-                # 超过长度限制，必须切分
-                chunk_text = "".join(current_chunk_sentences)
-                
-                if self.debug:
-                    self.debug_info["split_points"].append({
-                        "position": i-1,
-                        "reason": f"当前chunk长度 {current_length} + 新句子长度 {sentence_length} > 最大长度 {self.max_chunk_size}",
-                        "semantic_change": None,
-                        "chunk_before_split_length": current_length
-                    })
-                    self.debug_info["chunks_info"].append({
-                        "index": len(chunks),
-                        "sentence_indices": current_sentence_indices.copy(),
-                        "length": len(chunk_text),
-                        "text": chunk_text[:100] + "..." if len(chunk_text) > 100 else chunk_text
-                    })
-                
-                chunks.append(chunk_text)
-                
-                # 开始新的chunk
-                current_chunk_sentences = [sentences[i]]
-                current_length = sentence_length
-                current_sentence_indices = [i]
-                
-                # 计算新chunk的向量
-                try:
-                    current_chunk_text = "".join(current_chunk_sentences)
-                    current_chunk_embedding = np.array(self.embeddings.embed_documents([current_chunk_text])[0])
-                except Exception as e:
-                    return self._fallback_split(text)
-                
-                continue
-            
-            # 方法2优化版：重新调用模型计算加入后的chunk向量
-            try:
-                # 加入前的chunk向量（已缓存）
-                embedding_before = current_chunk_embedding
-                # 加入后的chunk向量（重新计算）
-                embedding_after = np.array(self.embeddings.embed_documents([new_chunk_text])[0])
-                # 计算语义变化：加入前后的向量相似度
-                sim = cosine_similarity(embedding_before, embedding_after)
-            except Exception as e:
-                # 如果嵌入模型调用失败，回退到规则切分
-                return self._fallback_split(text)
-            
-            similarities.append({
-                "sentence_index": i,
-                "chunk_index": len(chunks),
-                "similarity": sim,
-                "threshold": self.threshold,
-                "below_threshold": sim < self.threshold,
-                "description": "加入新句子后的语义变化（重新计算）"
-            })
-            
-            # 判断是否需要切分
-            needs_split = False
-            split_reason = ""
-            
-            # 条件：语义变化太大（相似度低于阈值）
-            if sim < self.threshold:
-                needs_split = True
-                split_reason = f"加入新句子后语义变化较大，相似度 {sim:.4f} < 阈值 {self.threshold}"
-            
-            if needs_split:
-                # 进行切分：保存当前chunk
-                chunk_text = "".join(current_chunk_sentences)
-                
-                # 缓存切分点信息
-                if self.debug:
-                    self.debug_info["split_points"].append({
-                        "position": i-1,
-                        "reason": split_reason,
-                        "semantic_change": sim,
-                        "chunk_before_split_length": current_length
-                    })
-                    self.debug_info["chunks_info"].append({
-                        "index": len(chunks),
-                        "sentence_indices": current_sentence_indices.copy(),
-                        "length": len(chunk_text),
-                        "text": chunk_text[:100] + "..." if len(chunk_text) > 100 else chunk_text
-                    })
-                
-                chunks.append(chunk_text)
-                
-                # 开始新的chunk
-                current_chunk_sentences = [sentences[i]]
-                current_length = sentence_length
-                current_sentence_indices = [i]
-                
-                # 计算新chunk的向量
-                try:
-                    current_chunk_text = "".join(current_chunk_sentences)
-                    current_chunk_embedding = np.array(self.embeddings.embed_documents([current_chunk_text])[0])
-                except Exception as e:
-                    return self._fallback_split(text)
-            else:
-                # 合并到当前chunk
-                current_chunk_sentences.append(sentences[i])
-                current_length += sentence_length
-                current_sentence_indices.append(i)
-                
-                # 更新当前chunk的向量（使用重新计算的向量）
-                current_chunk_embedding = embedding_after
-        
-        # 添加最后一个chunk
-        if current_chunk_sentences:
-            chunk_text = "".join(current_chunk_sentences)
-            if self.debug:
-                self.debug_info["chunks_info"].append({
-                    "index": len(chunks),
-                    "sentence_indices": current_sentence_indices.copy(),
-                    "length": len(chunk_text),
-                    "text": chunk_text[:100] + "..." if len(chunk_text) > 100 else chunk_text
-                })
-            chunks.append(chunk_text)
-        
-        # 缓存相似度信息
-        if self.debug:
-            self.debug_info["similarities"] = similarities
-        
-        # 后处理：合并太短的相邻chunk
-        result = self._merge_short_chunks(chunks)
-        
-        # 更新最终chunk信息
+
+        if not blocks:
+            return split_long_text(text, self.max_chunk_size)
+
+        chunks = self._pack_blocks_by_length(blocks)
+        result = self._post_process_chunks(chunks)
+        result = self._add_overlap(result)
+
         if self.debug:
             self.debug_info["final_chunks"] = [
                 {"index": i, "length": len(c), "text": c[:100] + "..." if len(c) > 100 else c}
                 for i, c in enumerate(result)
             ]
-        
+
         return result
+
+    def _split_structural_blocks(self, text: str) -> List[TextBlock]:
+        """
+        Split Markdown-like text into structural blocks while preserving newlines.
+        """
+        normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+        lines = normalized.splitlines(keepends=True)
+        blocks: List[TextBlock] = []
+        paragraph: List[str] = []
+        fence: List[str] = []
+        in_fence = False
+        fence_marker = ""
+
+        def append_block(raw_text: str, kind: str) -> None:
+            block_text = raw_text.strip()
+            if not block_text:
+                return
+            for part in split_long_text(block_text, self.max_chunk_size):
+                blocks.append(TextBlock(part, kind))
+
+        def flush_paragraph() -> None:
+            if paragraph:
+                append_block("".join(paragraph), "paragraph")
+                paragraph.clear()
+
+        for line in lines:
+            stripped = line.strip()
+            lstripped = line.lstrip()
+
+            if in_fence:
+                fence.append(line)
+                if lstripped.startswith(fence_marker):
+                    append_block("".join(fence), "code")
+                    fence.clear()
+                    in_fence = False
+                    fence_marker = ""
+                continue
+
+            if lstripped.startswith("```") or lstripped.startswith("~~~"):
+                flush_paragraph()
+                in_fence = True
+                fence_marker = lstripped[:3]
+                fence = [line]
+                continue
+
+            if not stripped:
+                flush_paragraph()
+                continue
+
+            if re.match(r"^\s{0,3}#{1,6}\s+", line):
+                flush_paragraph()
+                append_block(line, "heading")
+                continue
+
+            if re.match(r"^\s{0,3}(-{3,}|\*{3,}|_{3,})\s*$", line):
+                flush_paragraph()
+                append_block(line, "divider")
+                continue
+
+            paragraph.append(line)
+
+        if in_fence and fence:
+            append_block("".join(fence), "code")
+        flush_paragraph()
+
+        return blocks
+
+    def _pack_blocks_by_length(self, blocks: List[TextBlock]) -> List[str]:
+        chunks: List[str] = []
+        current_blocks: List[TextBlock] = []
+        current_indices: List[int] = []
+        heading_stack: List[TextBlock] = []
+
+        for index, block in enumerate(blocks):
+            if block.kind == "divider":
+                continue
+
+            if block.kind == "heading":
+                self._update_heading_stack(heading_stack, block)
+
+            if not current_blocks:
+                current_blocks = [block]
+                current_indices = [index]
+                continue
+
+            current_text = self._join_blocks(current_blocks)
+            candidate_text = self._join_blocks(current_blocks + [block])
+
+            if len(candidate_text) > self.max_chunk_size:
+                if self.debug:
+                    self.debug_info["split_points"].append({
+                        "position": current_indices[-1],
+                        "reason": f"加入块{index}后长度 {len(candidate_text)} > 最大长度 {self.max_chunk_size}",
+                        "semantic_change": None,
+                        "chunk_before_split_length": len(current_text)
+                    })
+                self._append_debug_chunk(chunks, current_indices, current_text)
+                chunks.append(current_text)
+                current_blocks = self._contextual_start_blocks(block, heading_stack)
+                current_indices = [-1] * (len(current_blocks) - 1) + [index]
+            else:
+                current_blocks.append(block)
+                current_indices.append(index)
+
+        if current_blocks:
+            current_text = self._join_blocks(current_blocks)
+            self._append_debug_chunk(chunks, current_indices, current_text)
+            chunks.append(current_text)
+
+        return chunks
+
+    def _update_heading_stack(self, heading_stack: List[TextBlock], block: TextBlock) -> None:
+        level = self._heading_level(block.text)
+        if level == 0:
+            return
+
+        heading_stack[:] = [
+            heading for heading in heading_stack
+            if self._heading_level(heading.text) < level
+        ]
+        heading_stack.append(block)
+
+    def _heading_level(self, text: str) -> int:
+        match = re.match(r"^\s{0,3}(#{1,6})\s+", text)
+        return len(match.group(1)) if match else 0
+
+    def _contextual_start_blocks(
+        self,
+        block: TextBlock,
+        heading_stack: List[TextBlock]
+    ) -> List[TextBlock]:
+        if block.kind == "heading":
+            return [block]
+
+        context_blocks = [TextBlock(heading.text, heading.kind) for heading in heading_stack]
+        candidate = self._join_blocks(context_blocks + [block])
+        if context_blocks and len(candidate) <= self.max_chunk_size:
+            return context_blocks + [block]
+
+        return [block]
+
+    def _join_blocks(self, blocks: List[TextBlock]) -> str:
+        return "\n\n".join(block.text.strip() for block in blocks if block.text.strip()).strip()
+
+    def _append_debug_chunk(self, chunks: List[str], block_indices: List[int], text: str) -> None:
+        if not self.debug:
+            return
+        self.debug_info["chunks_info"].append({
+            "index": len(chunks),
+            "sentence_indices": block_indices.copy(),
+            "length": len(text),
+            "text": text[:100] + "..." if len(text) > 100 else text
+        })
+
+    def _post_process_chunks(self, chunks: List[str]) -> List[str]:
+        expanded: List[str] = []
+        for chunk in chunks:
+            expanded.extend(split_long_text(chunk, self.max_chunk_size))
+
+        return self._merge_short_chunks(expanded)
+
+    def _add_overlap(self, chunks: List[str]) -> List[str]:
+        if self.chunk_overlap <= 0 or len(chunks) < 2:
+            return chunks
+
+        overlapped = [chunks[0]]
+        for previous, chunk in zip(chunks, chunks[1:]):
+            overlap = self._tail_overlap(previous)
+            if overlap and not chunk.startswith(overlap):
+                overlapped.append(f"{overlap}\n\n{chunk}")
+            else:
+                overlapped.append(chunk)
+        return overlapped
+
+    def _tail_overlap(self, text: str) -> str:
+        if len(text) <= self.chunk_overlap:
+            return text
+
+        tail = text[-self.chunk_overlap:]
+        for sep in ("\n\n", "\n", "。", "！", "？", ". ", "! ", "? "):
+            pos = tail.find(sep)
+            if pos != -1 and pos + len(sep) < len(tail):
+                return tail[pos + len(sep):].strip()
+        return tail.strip()
     
     def print_debug_info(self) -> None:
         """
-        打印调试信息，展示切分过程和结果（方法2）
+        打印调试信息，展示切分过程和结果
         """
         if not self.debug:
             print("未启用调试模式，请在初始化时设置 debug=True")
@@ -320,36 +388,35 @@ class SemanticSplitter:
         
         info = self.debug_info
         print("=" * 80)
-        print("语义切分调试信息（聚类算法 - 方法2）")
+        print("结构切分调试信息（Markdown结构块 + 长度装箱）")
         print("=" * 80)
         
-        # 打印句子列表
-        print("\n[1] 句子分割结果:")
+        # 打印结构块列表
+        print("\n[1] 结构块分割结果:")
         print("-" * 60)
         for s in info["sentences"]:
-            print(f"  句子{s['index']}: {s['text'][:60]}{'...' if len(s['text']) > 60 else ''} (长度: {s['length']})")
+            kind = s.get("kind", "text")
+            print(f"  块{s['index']}[{kind}]: {s['text'][:60]}{'...' if len(s['text']) > 60 else ''} (长度: {s['length']})")
         
-        # 打印语义变化信息（加入新句子前后的相似度变化）
-        print("\n[2] 加入新句子后的语义变化:")
+        # 打印打包策略
+        print("\n[2] 打包策略:")
         print("-" * 60)
-        for sim in info["similarities"]:
-            status = "✗ 切分" if sim["below_threshold"] else "✓ 加入"
-            print(f"  句子{sim['sentence_index']} → Chunk{sim['chunk_index']}: 语义变化相似度 {sim['similarity']:.4f} (阈值: {sim['threshold']}) [{status}]")
+        print(f"  按结构块顺序打包，超过 {self.max_chunk_size} 字符前切分；不使用语义阈值。")
         
         # 打印切分点
         print("\n[3] 切分点:")
         print("-" * 60)
         if info["split_points"]:
             for i, split in enumerate(info["split_points"]):
-                print(f"  切分点{i+1}: 在句子{split['position']}之后切分")
+                print(f"  切分点{i+1}: 在块{split['position']}之后切分")
                 print(f"      原因: {split['reason']}")
                 semantic_change = split.get('semantic_change', split.get('similarity', None))
                 if semantic_change is not None:
-                    print(f"      语义变化: {semantic_change:.4f}")
+                    print(f"      相似度: {semantic_change:.4f}")
                 else:
-                    print(f"      语义变化: 未计算（长度限制切分）")
+                    print(f"      相似度: 未计算（结构模式）")
         else:
-            print("  无切分点（所有句子合并为一个chunk）")
+            print("  无切分点（所有结构块合并为一个chunk）")
         
         # 打印最终chunk
         print("\n[4] 最终切分结果:")
@@ -369,31 +436,7 @@ class SemanticSplitter:
         返回:
             切分后的chunk列表
         """
-        separators = ["\n\n", "\n", "。", "！", "？", ";", "；", "、", ","]
-        chunks = []
-        remaining = text
-        
-        while remaining:
-            if len(remaining) <= self.max_chunk_size:
-                chunks.append(remaining)
-                break
-            
-            # 尝试在分隔符处切分
-            split_pos = -1
-            for sep in separators:
-                pos = remaining.rfind(sep, 0, self.max_chunk_size)
-                if pos != -1:
-                    split_pos = pos + len(sep)
-                    break
-            
-            if split_pos == -1:
-                # 找不到分隔符，直接按长度切分
-                split_pos = self.max_chunk_size
-            
-            chunks.append(remaining[:split_pos])
-            remaining = remaining[split_pos:].strip()
-        
-        return chunks
+        return self._merge_short_chunks(split_long_text(text, self.max_chunk_size))
     
     def _merge_short_chunks(self, chunks: List[str]) -> List[str]:
         """
@@ -405,38 +448,53 @@ class SemanticSplitter:
         返回:
             合并后的chunk列表
         """
-        if len(chunks) < 2:
-            return chunks
-        
-        merged = [chunks[0]]
-        
-        for chunk in chunks[1:]:
-            last = merged[-1]
-            
-            # 如果最后一个chunk和当前chunk都太短，合并它们
-            if len(last) < self.min_chunk_size and len(chunk) < self.min_chunk_size:
-                merged[-1] = last + chunk
-            else:
+        normalized = [chunk.strip() for chunk in chunks if chunk and chunk.strip()]
+        if len(normalized) < 2:
+            return normalized
+
+        merged: List[str] = []
+        i = 0
+        while i < len(normalized):
+            chunk = normalized[i]
+
+            if len(chunk) >= self.min_chunk_size:
                 merged.append(chunk)
-        
+                i += 1
+                continue
+
+            if merged and len(merged[-1]) + len(chunk) + 2 <= self.max_chunk_size:
+                merged[-1] = f"{merged[-1]}\n\n{chunk}"
+                i += 1
+                continue
+
+            if i + 1 < len(normalized) and len(chunk) + len(normalized[i + 1]) + 2 <= self.max_chunk_size:
+                normalized[i + 1] = f"{chunk}\n\n{normalized[i + 1]}"
+                i += 1
+                continue
+
+            merged.append(chunk)
+            i += 1
+
         return merged
 
 
 # 便捷函数
 def semantic_split(
     text: str,
-    embeddings,
-    threshold: float = 0.55,
-    max_chunk_size: int = 800
+    embeddings=None,
+    threshold: float = 0.4,
+    max_chunk_size: int = 800,
+    chunk_overlap: int = 0
 ) -> List[str]:
     """
-    便捷函数：对文本进行语义切分
+    便捷函数：对文本进行结构切分
     
     参数:
         text: 待切分的文本
-        embeddings: 嵌入模型实例
-        threshold: 语义相似度阈值
+        embeddings: 保留给旧调用兼容，结构切分模式不会使用
+        threshold: 保留给旧调用兼容，结构切分模式不会使用
         max_chunk_size: 最大chunk字符数
+        chunk_overlap: 相邻chunk之间保留的上下文重叠字符数
         
     返回:
         切分后的chunk列表
@@ -444,6 +502,7 @@ def semantic_split(
     splitter = SemanticSplitter(
         embeddings=embeddings,
         threshold=threshold,
-        max_chunk_size=max_chunk_size
+        max_chunk_size=max_chunk_size,
+        chunk_overlap=chunk_overlap
     )
     return splitter.split(text)
