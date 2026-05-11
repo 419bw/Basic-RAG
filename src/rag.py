@@ -1,3 +1,21 @@
+"""
+BasicRAG - 基础检索增强生成系统
+
+本模块实现了一个基于本地大模型的RAG（Retrieval-Augmented Generation）系统，
+主要功能包括：
+1. 加载知识库文档（支持 .txt 和 .md 文件）
+2. 文档分块与向量化
+3. 文件级和chunk级的双层检索
+4. 基于检索结果生成回答
+
+依赖：
+- langchain_community: 文档加载、向量数据库
+- langchain_ollama: Ollama模型接口
+- langchain_text_splitters: 文本分块工具
+- numpy: 向量运算
+- python-dotenv: 环境变量管理
+"""
+
 import os
 import json
 from pathlib import Path
@@ -13,6 +31,7 @@ from langchain_ollama import ChatOllama, OllamaEmbeddings
 from langchain_text_splitters import CharacterTextSplitter
 
 
+# 系统提示词模板
 SYSTEM_PROMPT = """你是一个基于知识库回答问题的助手。
 请严格依据提供的上下文回答问题。
 如果上下文不足以回答，请明确说明"我无法从提供的知识库中找到足够信息"。
@@ -22,10 +41,43 @@ SYSTEM_PROMPT = """你是一个基于知识库回答问题的助手。
 
 
 def cosine_similarity(a: np.ndarray, b: np.ndarray) -> float:
+    """
+    计算两个向量之间的余弦相似度
+    
+    参数:
+        a: 第一个向量
+        b: 第二个向量
+    
+    返回:
+        余弦相似度值，范围 [-1, 1]，值越大表示越相似
+    """
     return float(np.dot(a, b) / (np.linalg.norm(a) * np.linalg.norm(b)))
 
 
 class BasicRAG:
+    """
+    基础RAG系统核心类
+    
+    该类实现了完整的检索增强生成流程：
+    1. 初始化时加载知识库并构建索引
+    2. 提问时先进行文件级筛选，再进行chunk级检索
+    3. 将检索结果作为上下文输入给LLM生成回答
+    
+    属性:
+        knowledge_dir: 知识库目录路径
+        chunk_size: 文档分块大小（字符数）
+        chunk_overlap: 分块重叠大小（字符数）
+        k: 返回的top-k chunk数量
+        file_top_k: 文件级筛选返回的top-k文件数
+        file_threshold: 文件级相似度阈值
+        chunk_threshold: chunk级相似度阈值
+        llm: 大语言模型客户端
+        embeddings: 嵌入模型客户端
+        chunks: 所有文档chunk列表
+        file_chunks_map: 文件路径到chunk列表的映射
+        file_embeddings: 文件路径到文件嵌入向量的映射
+    """
+    
     def __init__(
         self,
         knowledge_dir: str = "knowledge",
@@ -36,8 +88,22 @@ class BasicRAG:
         file_threshold: float = 0.5,
         chunk_threshold: float = 0.6,
     ) -> None:
+        """
+        初始化BasicRAG系统
+        
+        参数:
+            knowledge_dir: 知识库目录名，默认"knowledge"
+            chunk_size: 每个chunk的最大字符数，默认800
+            chunk_overlap: 相邻chunk之间的重叠字符数，默认100
+            k: 最终返回的chunk数量，默认8
+            file_top_k: 文件级检索返回的文件数，默认5
+            file_threshold: 文件级相似度阈值，低于此值的文件被过滤，默认0.5
+            chunk_threshold: chunk级相似度阈值，低于此值的chunk被过滤，默认0.6
+        """
+        # 加载环境变量
         load_dotenv()
 
+        # 配置参数
         self.knowledge_dir = (Path(__file__).resolve().parent.parent / knowledge_dir)
         self.chunk_size = chunk_size
         self.chunk_overlap = chunk_overlap
@@ -46,53 +112,81 @@ class BasicRAG:
         self.file_threshold = file_threshold
         self.chunk_threshold = chunk_threshold
 
+        # 从环境变量读取Ollama配置
         self.base_url = os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434").rstrip("/")
         self.chat_model = os.getenv("OLLAMA_CHAT_MODEL", "qwen3:4b")
         self.embedding_model = os.getenv(
             "OLLAMA_EMBEDDING_MODEL", "qwen3-embedding:0.6b"
         )
 
+        # 验证环境和模型
         self._validate_env()
         self._validate_ollama()
+        
+        # 初始化模型客户端
         self.llm = ChatOllama(model=self.chat_model, base_url=self.base_url)
         self.embeddings = OllamaEmbeddings(
             model=self.embedding_model,
             base_url=self.base_url,
         )
+        
+        # 构建知识库索引
         self._build_index()
 
     def _validate_env(self) -> None:
+        """
+        验证环境配置
+        
+        检查知识库目录是否存在，若不存在则抛出异常
+        """
         if not self.knowledge_dir.exists():
-            raise ValueError(f"Knowledge directory not found: {self.knowledge_dir}")
+            raise ValueError(f"知识库目录不存在: {self.knowledge_dir}")
 
     def _validate_ollama(self) -> None:
+        """
+        验证Ollama服务和模型
+        
+        检查Ollama服务是否可访问，以及所需模型是否已下载
+        """
         tags_url = f"{self.base_url}/api/tags"
         try:
+            # 尝试连接Ollama服务
             with urlopen(tags_url) as response:
                 payload = json.loads(response.read().decode("utf-8"))
         except URLError as exc:
             raise ValueError(
-                "Failed to connect to Ollama. Start Ollama first, then ensure "
-                f"OLLAMA_BASE_URL is correct: {self.base_url}"
+                f"无法连接到Ollama服务。请先启动Ollama，然后确保OLLAMA_BASE_URL正确: {self.base_url}"
             ) from exc
         except json.JSONDecodeError as exc:
-            raise ValueError(f"Unexpected Ollama response from {tags_url}") from exc
+            raise ValueError(f"Ollama响应格式错误: {tags_url}") from exc
 
+        # 获取已下载的模型列表
         model_names = {model.get("name", "") for model in payload.get("models", [])}
+        
+        # 检查所需模型是否存在
         missing_models = [
             model_name
             for model_name in (self.chat_model, self.embedding_model)
             if model_name not in model_names
         ]
+        
         if missing_models:
             commands = ", ".join(f"ollama pull {model_name}" for model_name in missing_models)
             raise ValueError(
-                "Missing Ollama model(s): "
-                f"{', '.join(missing_models)}. Pull them first with: {commands}"
+                f"缺少必要的Ollama模型: {', '.join(missing_models)}。请先执行以下命令下载: {commands}"
             )
 
     def _load_documents(self) -> list:
+        """
+        加载知识库文档
+        
+        遍历knowledge_dir目录，加载所有.txt和.md文件
+        
+        返回:
+            文档对象列表
+        """
         documents = []
+        # 支持.txt和.md两种格式
         for pattern in ("**/*.txt", "**/*.md"):
             loader = DirectoryLoader(
                 str(self.knowledge_dir),
@@ -104,21 +198,36 @@ class BasicRAG:
             documents.extend(loader.load())
 
         if not documents:
-            raise ValueError(f"No .txt or .md files found under {self.knowledge_dir}")
+            raise ValueError(f"知识库目录 {self.knowledge_dir} 中未找到 .txt 或 .md 文件")
         return documents
 
     def _build_index(self) -> None:
+        """
+        构建知识库索引
+        
+        流程:
+        1. 加载文档
+        2. 文档分块
+        3. 建立文件到chunk的映射
+        4. 计算每个文件的平均嵌入向量（用于文件级检索）
+        """
+        # 加载文档
         documents = self._load_documents()
+        
+        # 使用CharacterTextSplitter进行文档分块
         splitter = CharacterTextSplitter(
             chunk_size=self.chunk_size,
             chunk_overlap=self.chunk_overlap,
         )
         chunks = splitter.split_documents(documents)
+        
         if not chunks:
-            raise ValueError("Knowledge files were loaded, but no chunks were generated.")
+            raise ValueError("文档已加载，但未生成任何chunk")
 
+        # 保存所有chunk
         self.chunks = chunks
 
+        # 建立文件到chunk的映射
         self.file_chunks_map: dict[str, list[Document]] = {}
         for chunk in chunks:
             file_path = chunk.metadata.get("source", "")
@@ -126,21 +235,39 @@ class BasicRAG:
                 self.file_chunks_map[file_path] = []
             self.file_chunks_map[file_path].append(chunk)
 
+        # 计算每个文件的平均嵌入向量
         self.file_embeddings: dict[str, np.ndarray] = {}
         for file_path, file_chunks in self.file_chunks_map.items():
             chunk_embeddings = []
             for chunk in file_chunks:
                 emb = self.embeddings.embed_query(chunk.page_content)
                 chunk_embeddings.append(emb)
+            # 计算文件级嵌入（所有chunk嵌入的平均值）
             self.file_embeddings[file_path] = np.mean(chunk_embeddings, axis=0)
 
     def _filter_files_by_threshold(self, question: str) -> list[tuple[str, float]]:
+        """
+        文件级检索：根据问题筛选相关文件
+        
+        将问题向量化后，与每个文件的嵌入向量计算余弦相似度，
+        返回top-k个最相关的文件。
+        
+        参数:
+            question: 用户问题
+            
+        返回:
+            (文件路径, 相似度分数) 元组列表，按相似度降序排列
+        """
+        # 计算问题的嵌入向量
         question_embedding = self.embeddings.embed_query(question)
         scores = []
+        
+        # 遍历所有文件计算相似度
         for file_path, file_emb in self.file_embeddings.items():
             score = cosine_similarity(question_embedding, file_emb)
             scores.append((file_path, score))
 
+        # 按相似度降序排序，取top-k
         scores.sort(key=lambda x: x[1], reverse=True)
         return scores[:self.file_top_k]
 
@@ -149,9 +276,23 @@ class BasicRAG:
         file_scores: list[tuple[str, float]],
         question: str,
     ) -> list[tuple[Document, float]]:
+        """
+        Chunk级检索：在筛选出的文件中搜索最相关的chunk
+        
+        使用FAISS向量数据库进行相似度检索，过滤低于阈值的结果。
+        
+        参数:
+            file_scores: 文件级检索结果，包含文件路径和相似度
+            question: 用户问题
+            
+        返回:
+            (Document对象, 距离分数) 元组列表，按距离升序排列（距离越小越相似）
+        """
+        # 计算问题的嵌入向量
         question_embedding = self.embeddings.embed_query(question)
         all_chunks: list[Document] = []
 
+        # 收集所有候选文件中的chunk
         for file_path, _ in file_scores:
             file_chunks = self.file_chunks_map.get(file_path, [])
             all_chunks.extend(file_chunks)
@@ -159,32 +300,71 @@ class BasicRAG:
         if not all_chunks:
             return []
 
+        # 使用FAISS构建临时向量数据库并检索
         temp_vectorstore = FAISS.from_documents(all_chunks, self.embeddings)
+        # 检索所有chunk，按相似度排序
         docs_and_scores = temp_vectorstore.similarity_search_with_score(question, k=len(all_chunks))
 
+        # 过滤低于阈值的结果，注意FAISS返回的是距离（越小越相似），
+        # 需要转换为相似度阈值判断：score >= (1 - chunk_threshold)
         results = [(doc, score) for doc, score in docs_and_scores if score >= (1 - self.chunk_threshold)]
         results.sort(key=lambda x: x[1])
         return results
 
     def ask(self, question: str) -> dict:
+        """
+        核心方法：处理用户提问
+        
+        完整的RAG流程：
+        1. 文件级检索：筛选相关文件
+        2. Chunk级检索：在相关文件中搜索具体内容
+        3. 构建prompt：将检索结果作为上下文
+        4. 调用LLM生成回答
+        
+        参数:
+            question: 用户的问题
+            
+        返回:
+            包含回答和来源信息的字典
+            {
+                "answer": 生成的回答内容,
+                "sources": [
+                    {
+                        "source": 文件路径,
+                        "content": chunk内容,
+                        "score": 相似度分数
+                    },
+                    ...
+                ]
+            }
+        """
+        # 清理问题
         question = question.strip()
         if not question:
-            raise ValueError("Question must not be empty.")
+            raise ValueError("问题不能为空")
 
+        # 双层检索
         candidate_files = self._filter_files_by_threshold(question)
         candidate_chunks = self._search_chunks_in_files(candidate_files, question)
 
+        # 取top-k chunk
         top_chunks = candidate_chunks[:self.k]
         docs = [chunk for chunk, _ in top_chunks]
+        
+        # 构建上下文
         context = "\n\n".join(doc.page_content for doc in docs)
 
+        # 构建完整prompt
         prompt = (
             f"{SYSTEM_PROMPT}\n\n"
             f"上下文：\n{context or '无'}\n\n"
             f"问题：\n{question}"
         )
+        
+        # 调用LLM生成回答
         response = self.llm.invoke(prompt)
 
+        # 整理来源信息
         sources = [
             {
                 "source": doc.metadata.get("source", ""),
@@ -193,4 +373,5 @@ class BasicRAG:
             }
             for doc, score in top_chunks
         ]
+        
         return {"answer": response.content, "sources": sources}
