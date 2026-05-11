@@ -4,16 +4,16 @@ BasicRAG - 基础检索增强生成系统
 本模块实现了一个基于本地大模型的RAG（Retrieval-Augmented Generation）系统，
 主要功能包括：
 1. 加载知识库文档（支持 .txt 和 .md 文件）
-2. 文档分块与向量化
+2. 文档分块与向量化（使用语义切分）
 3. 文件级和chunk级的双层检索
 4. 基于检索结果生成回答
 
 依赖：
 - langchain_community: 文档加载、向量数据库
 - langchain_ollama: Ollama模型接口
-- langchain_text_splitters: 文本分块工具
 - numpy: 向量运算
 - python-dotenv: 环境变量管理
+- semantic_splitter: 语义切分模块
 """
 
 import os
@@ -25,10 +25,10 @@ from urllib.request import urlopen
 import numpy as np
 from dotenv import load_dotenv
 from langchain_community.document_loaders import DirectoryLoader, TextLoader
-from langchain_community.vectorstores import FAISS
 from langchain_core.documents import Document
 from langchain_ollama import ChatOllama, OllamaEmbeddings
-from langchain_text_splitters import CharacterTextSplitter
+
+from .semantic_splitter import SemanticSplitter, cosine_similarity
 
 
 # 系统提示词模板
@@ -38,20 +38,6 @@ SYSTEM_PROMPT = """你是一个基于知识库回答问题的助手。
 优先使用检索到的中文上下文作答。
 如果上下文中包含代码，请在必要时引用关键代码片段并解释其作用。
 回答时尽量简洁、准确。"""
-
-
-def cosine_similarity(a: np.ndarray, b: np.ndarray) -> float:
-    """
-    计算两个向量之间的余弦相似度
-    
-    参数:
-        a: 第一个向量
-        b: 第二个向量
-    
-    返回:
-        余弦相似度值，范围 [-1, 1]，值越大表示越相似
-    """
-    return float(np.dot(a, b) / (np.linalg.norm(a) * np.linalg.norm(b)))
 
 
 class BasicRAG:
@@ -87,6 +73,7 @@ class BasicRAG:
         file_top_k: int = 5,
         file_threshold: float = 0.5,
         chunk_threshold: float = 0.4,
+        semantic_split_threshold: float = 0.7,
     ) -> None:
         """
         初始化BasicRAG系统
@@ -98,7 +85,8 @@ class BasicRAG:
             k: 最终返回的chunk数量，默认8
             file_top_k: 文件级检索返回的文件数，默认5
             file_threshold: 文件级相似度阈值，低于此值的文件被过滤，默认0.5
-            chunk_threshold: chunk级相似度阈值，低于此值的chunk被过滤，默认0.6
+            chunk_threshold: chunk级相似度阈值，低于此值的chunk被过滤，默认0.4
+            semantic_split_threshold: 语义切分相似度阈值，低于此值则切分，默认0.7
         """
         # 加载环境变量
         load_dotenv()
@@ -111,6 +99,7 @@ class BasicRAG:
         self.file_top_k = file_top_k
         self.file_threshold = file_threshold
         self.chunk_threshold = chunk_threshold
+        self.semantic_split_threshold = semantic_split_threshold
 
         # 从环境变量读取Ollama配置
         self.base_url = os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434").rstrip("/")
@@ -207,19 +196,35 @@ class BasicRAG:
         
         流程:
         1. 加载文档
-        2. 文档分块
+        2. 使用语义切分进行文档分块
         3. 建立文件到chunk的映射
         4. 计算每个文件的平均嵌入向量（用于文件级检索）
         """
         # 加载文档
         documents = self._load_documents()
         
-        # 使用CharacterTextSplitter进行文档分块
-        splitter = CharacterTextSplitter(
-            chunk_size=self.chunk_size,
-            chunk_overlap=self.chunk_overlap,
+        # 使用语义切分器进行文档分块
+        semantic_splitter = SemanticSplitter(
+            embeddings=self.embeddings,
+            threshold=self.semantic_split_threshold,
+            max_chunk_size=self.chunk_size,
         )
-        chunks = splitter.split_documents(documents)
+        
+        # 对每个文档进行语义切分
+        chunks = []
+        for doc in documents:
+            text = doc.page_content
+            source = doc.metadata.get("source", "")
+            
+            # 使用语义切分
+            text_chunks = semantic_splitter.split(text)
+            
+            # 转换为Document对象
+            for chunk_text in text_chunks:
+                chunks.append(Document(
+                    page_content=chunk_text,
+                    metadata={"source": source}
+                ))
         
         if not chunks:
             raise ValueError("文档已加载，但未生成任何chunk")
@@ -300,11 +305,11 @@ class BasicRAG:
         if not all_chunks:
             return []
 
-        # 批量计算所有chunk的嵌入向量（方案1：批量计算）
+        # 批量计算所有chunk的嵌入向量
         chunk_contents = [chunk.page_content for chunk in all_chunks]
         chunk_embeddings = self.embeddings.embed_documents(chunk_contents)
         
-        # 使用NumPy向量化计算余弦相似度（方案2：向量化操作）
+        # 使用NumPy向量化计算余弦相似度
         question_embedding_np = np.array(question_embedding)
         chunk_embeddings_np = np.array(chunk_embeddings)
         
